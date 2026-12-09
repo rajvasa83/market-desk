@@ -10,11 +10,14 @@
                              SWING POS) and print the new signals
   desk.py backtest [id|all]  replay the rules over the stored history with costs, print and save the table
   desk.py backtest prune     switch off strategies whose saved backtest has 30+ trades and a negative average after costs
+  desk.py proof [draws]      re-test every rule on 300 stocks with luck checks (minutes); draws = random-entry runs, default 100
   desk.py backfill           two years of Yahoo daily bars for the watchlist
   desk.py backfill-market    about 260 NSE price files (about 100 MB, 3 minutes) for the market-wide scan
 """
+import json
 import os
 import sys
+import time
 from pathlib import Path
 
 if sys.stdout is None:  # pythonw has no console
@@ -71,6 +74,11 @@ def main(argv: list[str]) -> int:
             print(f"{r['strategy']} trades {r['trades']:4} win% {r['win_pct']} avg% {r['avg_pct']} pf {r['pf']} "
                   f"maxdd% {r['max_dd_pct']}  {r['note']}")
         print(len(done), "strategies saved to the backtests table")
+    elif what == "proof":
+        from desk import proof
+        started = time.time()
+        print(json.dumps(proof.run(placebo=int(arg) if arg.isdigit() else 100), indent=1))
+        print(f"took {time.time() - started:.0f} s")
     elif what == "backfill":
         print("history_backfill", sources.collect("history_backfill"))
     elif what == "backfill-market":

@@ -627,8 +627,17 @@ def chart(symbol: str, tf: str = "D", now: float | None = None) -> dict:
 # ---------------------------------------------------------------------------
 # 9. backtest
 # ---------------------------------------------------------------------------
-def _walk(row: dict, k: strategies.K, series: pd.Series) -> list[float]:
-    """Net percent result of every trade the rule would have taken (one position at a time)."""
+def trade_cost(intraday: bool) -> float:
+    """Round-trip cost in percent, slippage included. Delivery: STT 0.1% each way, stamp duty, exchange and GST fees, DP
+    charge and about 0.05% slippage per side make roughly 0.3%. Intraday: STT 0.025% on the sell side plus fees and
+    slippage make roughly 0.12%. Set `costs` in config.json to change them; double them to stress a result."""
+    costs = core.config().get("costs", {})
+    return float(costs.get("intraday_pct", 0.12) if intraday else costs.get("daily_pct", 0.3))
+
+
+def _walk(row: dict, k: strategies.K, series: pd.Series, meta: list | None = None) -> list[float]:
+    """Net percent result of every trade the rule would have taken (one position at a time).
+    If `meta` is a list, the entry day of each trade is appended to it, in step with the results."""
     kind = exit_kind(row["exit"])
     if kind == "WATCH":
         return []
@@ -639,7 +648,7 @@ def _walk(row: dict, k: strategies.K, series: pd.Series) -> list[float]:
     day = k.idx.normalize().to_numpy()
     clock = (k.idx.hour * 60 + k.idx.minute).to_numpy()
     width = strategies.minutes(k.tf) if intraday else 0
-    cost = 0.05 if intraday else 0.1
+    cost = trade_cost(intraday)
     results, busy = [], -1
     for i in np.flatnonzero(series.to_numpy()):
         if i <= busy or i + 1 >= n or (intraday and day[i + 1] != day[i]):
@@ -675,6 +684,8 @@ def _walk(row: dict, k: strategies.K, series: pd.Series) -> list[float]:
             continue  # still open when the data ends
         sign = 1 if long else -1
         results.append(sign * (price / entry - 1) * 100 - cost)
+        if meta is not None:
+            meta.append(str(k.idx[i + 1].date()))
         busy = end
     return results
 
@@ -691,7 +702,8 @@ def _stats(trades: list[float]) -> dict:
             "max_dd_pct": round(drawdown, 2)}
 
 
-def backtest(ids="all", now: float | None = None) -> list[dict]:
+def backtest(ids="all", now: float | None = None, stocks: list[dict] | None = None, trade_sink: dict | None = None,
+             placebo: int = 0, seed: int = 7) -> list[dict]:
     """Replay every rule over the stored history, with costs, and save the result per strategy.
     Entry is the next bar's open (BTST and STBT enter at the signal close, as the exits spec says); the stop wins
     a tie; trades still open when the data ends are dropped. Daily rules use the stored daily bars. Intraday
@@ -700,13 +712,31 @@ def backtest(ids="all", now: float | None = None) -> list[dict]:
     rows = select(ids=None if ids == "all" else set(ids if isinstance(ids, (list, set, tuple)) else [ids]),
                   enabled_only=False)
     fund = fundamentals()
-    universe = core.watch_symbols()
+    universe = stocks if stocks is not None else core.watch_symbols()
     rank = ranks([s["symbol"] for s in universe], now) if any(r["id"] in ("T17", "T19") for r in rows) else {}
     trades: dict[str, list[float]] = {r["id"]: [] for r in rows}
+    rng = np.random.default_rng(seed)
+    null: dict[str, list[list[float]]] = {r["id"]: [[0.0, 0] for _ in range(placebo)] for r in rows}
     for stock in universe:
         hits, _ = _evaluate(stock, rows, now, fund.get(stock["symbol"]), rank.get(stock["symbol"]), forming=False)
         for hit in hits:
-            trades[hit["row"]["id"]] += _walk(hit["row"], hit["k"], hit["series"])
+            meta: list[str] = []
+            result = _walk(hit["row"], hit["k"], hit["series"], meta)
+            trades[hit["row"]["id"]] += result
+            if trade_sink is not None:
+                trade_sink.setdefault(hit["row"]["id"], []).extend(
+                    (stock["symbol"], day, r) for day, r in zip(meta, result))
+            signals = int(hit["series"].sum())
+            if placebo and signals:  # the same number of entries on random days of the same stock, same exit rule
+                size = len(hit["series"])
+                for b in range(placebo):
+                    fake = np.zeros(size, dtype=bool)
+                    fake[rng.choice(np.arange(min(30, size - 2), size - 1), size=min(signals, size - 31), replace=False)] = True
+                    drawn = _walk(hit["row"], hit["k"], pd.Series(fake, index=hit["series"].index))
+                    null[hit["row"]["id"]][b][0] += sum(drawn)
+                    null[hit["row"]["id"]][b][1] += len(drawn)
+    if trade_sink is not None and placebo:
+        trade_sink["_placebo"] = {sid: [s / n for s, n in draws if n] for sid, draws in null.items()}
     out = []
     for r in rows:
         stats = _stats(trades[r["id"]])

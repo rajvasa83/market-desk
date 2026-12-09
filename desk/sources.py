@@ -688,6 +688,33 @@ def deals() -> int:
     return added
 
 
+def outcomes_job() -> int:
+    from . import outcomes  # imported here: these modules import the scanner, which imports this one
+    return outcomes.score()
+
+
+def proof_job() -> int:
+    """Once a day, after the evening price files: re-test every rule and judge it. Takes minutes, so it runs in its own thread."""
+    from . import proof
+    now = core.now_ist()
+    last = core.kv_get("proof_summary", {}).get("ran", 0)
+    if now.hour < 19 or core.now_ist(last).strftime("%Y-%m-%d") == now.strftime("%Y-%m-%d"):
+        return 0
+    return proof.run()["rules_tested"]
+
+
+def scores_job() -> int:
+    """Stock scores for the whole market, once per new full price day (they use the whole market's closes)."""
+    from . import scores
+    latest = core.one("SELECT MAX(date) AS d FROM daily WHERE date IN (SELECT date FROM daily GROUP BY date HAVING COUNT(*) > 1000)")
+    if not latest or not latest["d"] or core.kv_get("scores_day") == latest["d"]:
+        return 0
+    stored = scores.compute()
+    core.kv_set("scores_buckets", scores.buckets(21))
+    core.kv_set("scores_day", latest["d"])
+    return stored
+
+
 def selfcheck() -> int:
     from . import selfcheck as check  # imported here: it imports engine, which imports this module
     return check.run()
@@ -696,7 +723,8 @@ def selfcheck() -> int:
 COLLECTORS = {"stock_news": (stock_news, 180), "company_refresh": (company_refresh, 6 * 3600), "market_headlines": (market_headlines, 300), "deals": (deals, 1800), "prices": (prices, 60), "metals": (metals, 15), "filings": (filings, 60), "news": (news, 60),
               "calendar": (calendar, 3 * 3600), "bhavcopy": (bhavcopy, 1800), "history": (history, 6 * 3600),
               "history_backfill": (history_backfill, 24 * 3600), "index_files": (index_files, 1800),
-              "universe": (universe, 24 * 3600), "selfcheck": (selfcheck, 6 * 3600)}
+              "universe": (universe, 24 * 3600), "selfcheck": (selfcheck, 6 * 3600),
+              "outcomes": (outcomes_job, 3600), "proof": (proof_job, 3600), "scores": (scores_job, 3600)}
 
 
 def collect(name: str) -> int | None:

@@ -1,6 +1,6 @@
 'use strict';
 // All outside text is placed with textContent (never as HTML), and only http(s) links become links.
-const PAGES = [['home', 'Home'], ['news', 'News'], ['strategy', 'Strategy'], ['stocks', 'Stocks'], ['scanner', 'Scanner'], ['volume', 'Volume'], ['sectors', 'Sectors'], ['movers', 'Movers'], ['files', 'Company files'],
+const PAGES = [['home', 'Home'], ['news', 'News'], ['strategy', 'Strategy'], ['stocks', 'Stocks'], ['scanner', 'Scanner'], ['proof', 'Proof'], ['scores', 'Scores'], ['volume', 'Volume'], ['sectors', 'Sectors'], ['movers', 'Movers'], ['files', 'Company files'],
   ['findings', 'Findings'], ['plans', 'Trade plans'], ['live', 'Live watch'], ['predictions', 'Predictions'],
   ['lessons', 'Lessons'], ['gems', 'Gems'], ['filings', 'Results & filings'], ['data', 'Data'], ['runs', 'Runs'],
   ['changes', 'Changes']];
@@ -53,6 +53,8 @@ function reportCard(r) {
 }
 const findingItem = (f) => el('div', { class: 'item' }, el('b', {}, f.symbol ? stockLink(f.symbol) : '', ' ', f.headline),
   f.detail ? el('div', {}, f.detail) : null, muted(f.kind.replace('_', ' ') + ' · ' + when(f.published || f.ts) + ' · '), f.url ? link(f.url, f.source) : muted(f.source));
+const verdictTag = (v) => !v ? el('span', { class: 'muted' }, 'not tested') : el('span', { class: 'tag ' + (v === 'Proven edge' ? 'up' : v === 'Promising' ? '' : v === 'Loses money' || v === 'Looks like luck' ? 'down' : 'muted') }, v.replace(/ /g, '\u00a0'));
+const range = (a, b) => a === null || a === undefined ? '—' : num(a, 1) + '–' + num(b, 1);
 const recordDate = (f) => { const m = /RECORD DATE:\s*(\d{2}-[A-Za-z]{3}-\d{4})/.exec(f.title || ''); return m ? m[1] : null; };
 const filingRow = (f) => [el('span', {}, when(f.published), recordDate(f) ? el('div', { class: 'muted' }, 'Record date ' + recordDate(f)) : null), f.symbol ? stockLink(f.symbol) : f.company, f.category, f.url ? link(f.url, f.title || 'open') : f.title];
 const alertRows = (alerts) => table(['When', 'Stock', 'Alert'], alerts.map((a) => [when(a.published || a.ts), a.symbol ? stockLink(a.symbol) : '', a.message]), 'No alerts yet.');
@@ -180,9 +182,28 @@ const views = {
         button('Scan now', { type: 'scan_now' }), button('Switch off losers', { type: 'backtest_prune' })),
       table(signalHeads, signalRows(shown, true), 'No signals match.'),
       el('details', { open: stratOpen, ontoggle: (e) => { stratOpen = e.target.open; } }, el('summary', {}, 'All ' + d.strategies.length + ' strategies'),
-        table(['Id', 'Strategy', 'Cat', 'Side', 'TF', 'On', 'Star', 'Last fired', '>Win %', '>Avg %', '>Trades'], d.strategies.map((s) => [s.id, s.name, s.cat, s.side, s.tf,
+        table(['Id', 'Strategy', 'Cat', 'Side', 'TF', 'Proof', 'On', 'Star', 'Last fired', '>Win %', '>Avg %', '>Trades'], d.strategies.map((s) => [s.id, s.name, s.cat, s.side, s.tf, verdictTag(s.verdict),
           button(s.enabled ? 'On' : 'Off', { type: 'strategy_toggle', id: s.id }), button(s.starred ? '★' : '☆', { type: 'strategy_star', id: s.id }),
           s.last_fired ? when(s.last_fired) : '—', num(s.win_pct, 1), num(s.avg_pct, 2), s.trades === null ? '—' : el('span', { title: s.bt_note || '' }, num(s.trades, 0))])))];
+  },
+  proof: (d) => {
+    const s = d.summary || {}, v = s.verdicts || {};
+    return [muted('Nobody can predict markets perfectly, and most rules that look good on past prices are luck. This page shows how much of each rule can be believed: how many trades it rests on, how uncertain the result is, whether it beats random entry on the same stocks, whether it still works on its most recent trades, and whether it survives allowing for how many rules were tried.'),
+      card(el('b', {}, s.ran ? 'Last full test ' + when(s.ran) + ': ' + s.rules_tested + ' rules on ' + s.stocks + ' stocks' : 'The full test has not run yet'),
+        s.ran ? muted('Proven edge ' + (v['Proven edge'] || 0) + ' · Promising ' + (v['Promising'] || 0) + ' · Looks like luck ' + (v['Looks like luck'] || 0) + ' · Loses money ' + (v['Loses money'] || 0) + ' · Too few trades ' + (v['Too few trades'] || 0) + '. With ' + s.rules_tested + ' rules tested about ' + s.expected_lucky_winners + ' would look like winners by luck alone. Costs assumed: ' + s.costs.daily_pct + '% a round trip for delivery, ' + s.costs.intraday_pct + '% intraday (stock charges and slippage). Tested on today’s listed stocks only, so results are a little flattered (delisted stocks are missing).') : null,
+        muted(d.running ? 'A test is running now.' : ''), button('Run the full test now', { type: 'proof_run' })),
+      card(el('b', {}, 'Live record since the desk started: ' + d.live_total + ' signals scored against what the market did next'), muted('This is the honest one: every final signal is checked afterwards against the next prices, with the same costs, and cannot be fitted to the past.')),
+      table(['Id', 'Strategy', 'Verdict', '>Trades', '>Win % (range)', '>Avg %', '>Avg if costs double', '>Recent avg %', '>Beat random', 'Live (n, win %, avg %)', 'Why'], d.rows.map((r) => [r.id, r.name, verdictTag(r.verdict), r.n === null ? '—' : num(r.n, 0),
+        r.n ? num(r.win_pct, 1) + ' (' + range(r.win_low, r.win_high) + ')' : '—', num(r.avg_pct, 2), num(r.stress_avg_pct, 2), num(r.recent_avg_pct, 2), r.placebo_p === null || r.placebo_p === undefined ? '—' : (r.placebo_p < 0.05 ? 'yes' : 'no') + ' (p ' + r.placebo_p + ')',
+        r.live ? r.live.n + ', ' + num(r.live.win_pct, 0) + '%, ' + num(r.live.avg_pct, 2) : '—', r.why || '']), 'Press “Run the full test now”.')];
+  },
+  scores: (d) => {
+    const q = (list, label) => [h2(label), table(['Stock', '>Relative strength', '>Momentum', 'Gauge', 'Why'], list.map((r) => [stockLink(r.symbol), r.rs, r.momentum === null ? '—' : Math.round(r.momentum), r.gauge_label, r.why]), 'None.')];
+    const b = d.buckets || {};
+    return [muted('Free versions of the scores other sites sell, computed from every NSE stock’s own closes' + (d.day ? ' as of ' + d.day : '') + '. Relative strength: 1–99, how the stock’s past return ranks against all NSE stocks. Momentum: 0–100, a blend of trend, rate of change and RSI ranks. Gauge: moving-average and oscillator votes from −1 to +1. They describe the past; the table below checks whether they have worked.'),
+      b.ok ? card(el('b', {}, 'Did high relative strength lead to higher returns? ' + b.horizon + '-day forward return by group'), table(['Group (1 = weakest)', '>Stocks x dates', '>Avg forward %', '>Beat the median %', '>Range'], b.quintiles.map((x) => [x.quintile, num(x.n, 0), num(x.mean_fwd_pct, 2), num(x.hit_rate === null ? null : x.hit_rate * 100, 1), range(x.hit_low === null ? null : x.hit_low * 100, x.hit_high === null ? null : x.hit_high * 100)])),
+        muted('Strongest minus weakest: ' + num(b.spread_pct, 2) + ' points. ' + (b.caveats || []).map((c) => c.charAt(0).toUpperCase() + c.slice(1) + '.').join(' '))) : card(el('b', {}, 'Calibration of the scores'), muted(b.why || 'Not computed yet.')),
+      ...q(d.lists.rs, 'Strongest relative strength'), ...q(d.lists.weak_rs, 'Weakest relative strength'), ...q(d.lists.momentum, 'Highest momentum'), ...q(d.lists.gauge, 'Strongest technical gauge'), ...q(d.lists.weak_gauge, 'Weakest technical gauge')];
   },
   volume: (d) => {
     const key = { symbol: (r) => r.symbol, vr: (r) => -(r.vr_adj ?? r.vr ?? -1), turnover: (r) => -(r.turnover_cr ?? -1), change: (r) => -Math.abs(r.change_pct ?? 0) }[volSort];
@@ -272,6 +293,12 @@ const views = {
       el('div', { class: 'row' }, note, el('button', { onclick: () => post({ type: 'note_add', symbol: s.symbol, text: note.value }) }, 'Add note')),
       h2('Chart'), el('div', { class: 'row' }, ['D', '15m', '5m'].map((t) => el('a', { href: '#stock/' + encodeURIComponent(s.symbol) + '/' + t, class: t === d.chart.tf ? 'tag' : null }, t))),
       svgChart(d.chart), muted(d.chart.status),
+      h2('Scores'), (() => { const sc = d.scores || {}, cf = d.confluence;
+        if (!sc.day) return muted(sc.unavailable || 'No score yet.');
+        return card(el('div', { class: 'row' }, el('span', {}, 'Relative strength ', el('b', {}, sc.rs === null ? '—' : sc.rs), ' of 99'), el('span', {}, ' · Momentum ', el('b', {}, sc.momentum === null ? '—' : Math.round(sc.momentum)), ' of 100'),
+          el('span', {}, ' · Technical gauge ', el('b', {}, sc.gauge_label + ' (' + num(sc.gauge, 2) + ')')), el('span', {}, ' · Buying/selling grade ', el('b', {}, sc.accdist || '—')), sc.dvm_label ? el('span', {}, ' · Quality/value ', el('b', {}, sc.dvm_label)) : null),
+          cf ? muted('Signals today: ' + cf.long + ' long and ' + cf.short + ' short rules agree' + (cf.gauge_agrees === null ? '' : cf.gauge_agrees ? ', and the technical gauge agrees.' : ', but the technical gauge does not agree.')) : null,
+          muted('Confidence ' + sc.confidence + '. ' + (sc.why ? sc.why.replace(/[.\s]+$/, '') + '. ' : '') + 'These describe what has happened, not what will.')); })(),
       h2('Scanner signals'), table(signalHeads.slice(0, 9), signalRows(d.signals, false).map((r) => r.slice(0, 9)), 'No signals for this stock yet.'),
       h2('Notes and findings'), d.findings.length ? card(d.findings.map(findingItem)) : empty('Nothing yet.'),
       h2('Filings'), table(['When', 'Stock', 'Type', 'Filing'], d.filings.map(filingRow), 'No filings seen since the desk started.'),
@@ -297,7 +324,10 @@ const views = {
     h2('Active trade plans'), table(['Stock', 'Side', '>Entry', '>Stop', '>Target'], d.plans.map((p) => [stockLink(p.symbol), p.direction, num(p.entry), num(p.stop), num(p.target)]), 'No active plans.'),
     h2('Latest scanner signals'), table(signalHeads.slice(0, 9), signalRows(d.signals, false).map((r) => r.slice(0, 9)), 'No signals yet.'),
     h2('Alerts'), alertRows(d.alerts)],
-  predictions: (d) => [card(el('b', {}, d.stats.scored ? d.stats.right + ' of ' + d.stats.scored + ' right' : 'Nothing has come due yet'),
+  predictions: (d) => [d.report && d.report.n ? card(el('b', {}, 'Forecast quality: ' + d.report.right + ' of ' + d.report.n + ' right (' + d.report.hit_pct + '%, could really be ' + range(d.report.hit_low, d.report.hit_high) + '%)'),
+      muted('Brier score ' + d.report.brier + ' (always guessing the base rate scores ' + d.report.brier_reference + '; lower is better). Skill ' + d.report.skill + '. Honest hit rate after pulling toward 50% until there is more evidence: ' + d.report.believable_hit_pct + '%.'),
+      d.report.bands.map((b) => muted('Said ' + b.claimed + ' (n=' + b.n + '): came true ' + b.came_true_pct + '% (could be ' + range(b.low, b.high) + '%)')), muted(d.report.note)) : muted(d.report ? d.report.note : ''),
+    card(el('b', {}, d.stats.scored ? d.stats.right + ' of ' + d.stats.scored + ' right' : 'Nothing has come due yet'),
     d.stats.bands.map((b) => muted('When it said ' + b.claimed + ' it was right ' + b.actual_pct + '% of the time (' + b.count + ')'))),
     table(['Made', 'Stock', 'Call', '>Price then', 'Due', '>Confidence', 'Status', '>Actual', 'Why'], d.predictions.map((p) => [when(p.ts), stockLink(p.symbol), p.op + ' ' + num(p.level), num(p.base), p.due,
       Math.round(p.confidence * 100) + '%', el('span', { class: p.status === 'right' ? 'up' : p.status === 'wrong' ? 'down' : 'muted' }, p.status), num(p.actual), p.reason]))],

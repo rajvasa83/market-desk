@@ -51,3 +51,23 @@ The Runs page shows each run and feed. The log is `data\desk.log`. Backups are i
 - **Briefing**: `prompts/morning.md` produces the Global cues / GIFT Nifty / Flows / Domestic / Data / Results / Drivers / Scale / Takeaway format.
 - **Run cost**: gold/hourly runs use WebSearch only; close runs on Sonnet; the last 3 lessons for a job are fed into its next run.
 - **Holdings**: on a watched stock's page, enter shares and average price (stays local).
+
+## Proof, Scores and forecast quality (Dec 2026)
+- **Proof page** (`#proof`): every rule gets a verdict: Proven edge, Promising, Looks like luck, Too few trades, Loses money
+  or No trades. Checks used (`desk/proof.py`):
+  - Win rate with a Wilson interval, and a t-stat with a stationary-bootstrap confidence interval.
+  - Benjamini-Hochberg correction across all rules, so many rules do not look good by chance alone.
+  - A random-entry placebo test, a holdout (the most recent 30% of trades), and a cost stress (double costs).
+  - Realistic NSE costs: `costs.daily_pct` 0.3 and `costs.intraday_pct` 0.12 in `config.json`.
+  - A live record: every final signal is scored later (`desk/outcomes.py`).
+  - Runs nightly after 19:00, from the *Run the full test now* button, or with `desk.py proof [draws]`.
+- **Scores page** and the **Scores box** on each stock page (`desk/scores.py`): relative strength (1-99), momentum (0-100),
+  a technical gauge, a buying/selling grade and a confluence count of rules that agree. A calibration table shows whether
+  high scores were followed by higher forward returns.
+- **Forecast quality** (Predictions page): Brier score, skill against a naive forecast, calibration bands with intervals,
+  and shrinkage toward the base rate.
+- **Honest limits**
+  - Nobody predicts markets perfectly. Treat every score as a screen, not a forecast.
+  - Backtests are in-sample, so real results will be weaker.
+  - Only today's listed stocks are tested, which overstates results (survivorship bias).
+  - About 5% of rules will look like winners by luck alone.

@@ -25,6 +25,8 @@ def day(offset: int) -> str:
 
 class Base(unittest.TestCase):
     def setUp(self):
+        if core.DATA.resolve() == (core.ROOT / "data").resolve():  # a test must never run on the real database
+            raise RuntimeError("Refusing to wipe the real database: set MARKET_DESK_DATA before importing desk.core")
         for table in ("quotes", "daily", "filings", "predictions", "plans", "alerts", "runs", "kv", "stocks",
                       "findings", "reports", "gems", "changes", "news", "events", "bars", "signals", "strategy_state",
                       "fundamentals", "backtests", "index_daily", "universe", "touchline"):
@@ -395,7 +397,7 @@ class Dashboard(Base):
 
     def test_every_page_answers(self):
         for name in ("home", "news", "strategy", "stocks", "files", "stock?symbol=AZAD", "findings", "plans", "live",
-                     "predictions", "lessons", "gems", "filings", "data", "runs", "changes"):
+                     "predictions", "lessons", "gems", "filings", "data", "runs", "changes", "proof", "scanner", "scores"):
             self.assertEqual(self.request("/api/" + name)[0], 200, name)
         for path in ("/", "/app.js", "/style.css", "/export/daily.csv"):
             self.assertEqual(self.request(path)[0], 200, path)

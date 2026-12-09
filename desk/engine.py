@@ -24,7 +24,8 @@ def notify(title: str, message: str) -> None:
                              creationflags=NO_WINDOW)
         except OSError as error:
             core.log(f"notification failed: {error}")
-    topic = cfg.get("ntfy_topic")
+    saved = core.DATA / "ntfy_topic.txt"  # kept out of git: whoever knows the topic can read the alerts
+    topic = saved.read_text(encoding="utf-8").strip() if saved.exists() else cfg.get("ntfy_topic")
     if topic:
         try:
             request = urllib.request.Request(f"https://ntfy.sh/{topic}", data=f"{title}: {message}"[:500].encode())

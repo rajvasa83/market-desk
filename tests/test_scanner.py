@@ -5,6 +5,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from datetime import datetime
@@ -452,7 +453,8 @@ class Scan(Base):
 
 
 class Backtest(Base):
-    def test_target_stop_and_tie_rules_in_the_walk(self):
+    @mock.patch.object(scanner, "trade_cost", return_value=0.1)
+    def test_target_stop_and_tie_rules_in_the_walk(self, _cost):
         row = scanner.spec()["strategies"]["D12"]  # a breakout rule: stop low - 0.5 ATR, target 2R, 10 bars
         self.assertEqual(row["exit"], "EX_BO_L")
 
@@ -469,7 +471,25 @@ class Backtest(Base):
         self.assertAlmostEqual(walk((100, 105, 97, 99, 1000))[0], -2.1, places=6)     # both in one bar: the stop wins
         self.assertAlmostEqual(walk((97, 98, 96, 97, 1000))[0], -3.1, places=6)       # gaps through the stop: exits at the open
 
-    def test_backtest_saves_one_row_per_strategy_with_costs(self):
+    def test_default_costs_are_realistic_for_nse(self):
+        self.assertEqual((scanner.trade_cost(False), scanner.trade_cost(True)), (0.3, 0.12))
+        with mock.patch.object(core, "config", return_value={"costs": {"daily_pct": 0.6}}):
+            self.assertEqual(scanner.trade_cost(False), 0.6)
+
+    def test_trade_log_and_random_entry_placebo(self):
+        rows = [FLAT] * 70 + [(100, 106, 100, 105, 2500)] + [(105, 106, 104.5, 105.5, 1000)] * 12
+        store_daily("AZAD", daily(rows, end="2026-12-07"))
+        sink = {}
+        scanner.backtest(["P06"], now=NOW, trade_sink=sink, placebo=5)
+        self.assertEqual(len(sink["P06"]), 1)
+        symbol, day, result = sink["P06"][0]
+        self.assertEqual(symbol, "AZAD")
+        self.assertRegex(day, r"^\d{4}-\d{2}-\d{2}$")
+        self.assertIn("_placebo", sink)
+        self.assertLessEqual(len(sink["_placebo"]["P06"]), 5)
+
+    @mock.patch.object(scanner, "trade_cost", return_value=0.1)
+    def test_backtest_saves_one_row_per_strategy_with_costs(self, _cost):
         rows = [FLAT] * 70 + [(100, 106, 100, 105, 2500)] + [(105, 106, 104.5, 105.5, 1000)] * 12
         store_daily("AZAD", daily(rows, end="2026-12-07"))
         out = scanner.backtest(["P06"], now=NOW)

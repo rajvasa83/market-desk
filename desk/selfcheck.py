@@ -11,7 +11,7 @@ import urllib.request
 from . import core, engine
 
 PAGES = ["home", "news", "stocks", "scanner", "volume", "sectors", "movers", "findings", "predictions", "runs", "data",
-         "filings", "changes", "live"]
+         "filings", "changes", "live", "proof", "scores"]
 LIBRARIES = ["yfinance", "pandas", "numpy"]
 
 

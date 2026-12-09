@@ -45,7 +45,7 @@
     "Nifty Media": "^CNXMEDIA", "Nifty PSU Bank": "^CNXPSUBANK", "Nifty Infrastructure": "^CNXINFRA"},
   "themes": {
     "Data centres": ["ANANTRAJ", "NETWEB", "E2E", "TECHNOE", "STLTECH"],
-    "AI": ["NETWEB", "E2E", "PERSISTENT", "TATAELXSI", "AFFLE", "HAPPSTMNDS"]
+    "AI": ["NETWEB", "E2E", "PERSISTENT", "TATAELXSI", "HAPPSTMNDS"]
   },
   "movers": {"min_price": 20, "min_turnover_cr": 1},
   "claude": {

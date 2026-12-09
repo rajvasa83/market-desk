@@ -9,7 +9,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import analyst, auth, company, core, engine, markets, scanner, sources
+from . import analyst, auth, company, core, engine, markets, outcomes, proof, scanner, scores, sources
 
 WEB = core.ROOT / "desk" / "web"
 PROXY_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded", "X-Real-Ip", "Via",
@@ -58,8 +58,27 @@ def _signals(where: str = "", *args, limit: int = 500) -> list[dict]:
     return [{**s, "name": names[s["strategy"]]["name"] if s["strategy"] in names else s["strategy"]} for s in found]
 
 
+ORDER = ["Proven edge", "Promising", "Looks like luck", "Too few trades", "Loses money", "No trades"]
+
+
+def _proof_page() -> dict:
+    sp = scanner.spec()["strategies"]
+    saved, live = proof.saved(), outcomes.live_record()
+    rows = []
+    for sid, r in sp.items():
+        p = saved.get(sid, {})
+        rows.append({"id": sid, "name": r["name"], "cat": r["cat"], "side": r["side"], "tf": r["tf"],
+                     "enabled": scanner.state()[sid]["enabled"], **{k: p.get(k) for k in (
+                         "n", "win_pct", "win_low", "win_high", "avg_pct", "t", "p", "boot", "pf", "stress_avg_pct", "recent_n",
+                         "recent_avg_pct", "placebo_p", "verdict", "why")}, "live": live.get(sid)})
+    rows.sort(key=lambda x: (ORDER.index(x["verdict"]) if x["verdict"] in ORDER else 9, -(x["n"] or 0)))
+    return {"rows": rows, "summary": core.kv_get("proof_summary", {}), "running": core.kv_get("proof_running", False),
+            "live_total": sum(v["n"] for v in live.values()), "forecasts": proof.forecast_report()}
+
+
 def _scanner_page() -> dict:
     sp = scanner.spec()["strategies"]
+    verdicts = {sid: p.get("verdict") for sid, p in proof.saved().items()}
     state = scanner.state()
     fired = {r["strategy"]: r["t"] for r in core.rows("SELECT strategy, MAX(ts) AS t FROM signals GROUP BY strategy")}
     tests = {r["strategy"]: r for r in core.rows("SELECT * FROM backtests")}
@@ -69,7 +88,7 @@ def _scanner_page() -> dict:
         counts[s["cat"]] = counts.get(s["cat"], 0) + 1
     listing = [{"id": r["id"], "cat": r["cat"], "name": r["name"], "side": r["side"], "tf": r["tf"],
                 "enabled": state[r["id"]]["enabled"], "starred": state[r["id"]]["starred"],
-                "last_fired": fired.get(r["id"]), "trades": tests.get(r["id"], {}).get("trades"),
+                "verdict": verdicts.get(r["id"]), "last_fired": fired.get(r["id"]), "trades": tests.get(r["id"], {}).get("trades"),
                 "win_pct": tests.get(r["id"], {}).get("win_pct"), "avg_pct": tests.get(r["id"], {}).get("avg_pct"),
                 "bt_note": tests.get(r["id"], {}).get("note")} for r in sp.values()]
     return {"signals": signals, "strategies": listing, "counts": counts, "scan_last": core.kv_get("scan_last", {}),
@@ -112,7 +131,10 @@ def _stock_page(symbol: str, tf: str) -> dict:
         news = record.get("news", [])
     listed = core.one("SELECT industry FROM universe WHERE symbol=?", stock["nse"])
     related = {"GOLD": "GOLDFUT", "SILVER": "SILVERFUT", "GOLDFUT": "GOLD", "SILVERFUT": "SILVER"}.get(symbol)
+    mine = scores.get(symbol)
     return {"stock": shown, "watched": watched, "fetching": fetching, "company": record, "related": related,
+            "scores": {**(mine or {}), "unavailable": "" if mine else scores.unavailable(symbol)},
+            "confluence": scores.confluence().get(symbol),
             "commodity": symbol in COMMODITY_WORDS,
             "industry": listed["industry"] if listed else None,
             "findings": core.rows("SELECT * FROM findings WHERE symbol=? ORDER BY COALESCE(published, ts) DESC LIMIT 1000", symbol),
@@ -126,6 +148,11 @@ def _stock_page(symbol: str, tf: str) -> dict:
 def page(name: str, query: dict) -> dict:
     if name == "scanner":
         return _scanner_page()
+    if name == "proof":
+        return _proof_page()
+    if name == "scores":
+        return {"day": core.kv_get("scores_day"), "buckets": core.kv_get("scores_buckets", {}),
+                "lists": {k: scores.top(k, 15) for k in ("rs", "weak_rs", "momentum", "gauge", "weak_gauge")}}
     if name == "volume":
         return {"rows": scanner.volume_table()}
     if name == "sectors":
@@ -158,7 +185,7 @@ def page(name: str, query: dict) -> dict:
                 "alerts": core.rows("SELECT * FROM alerts ORDER BY COALESCE(published, ts) DESC LIMIT 100"), "signals": _signals(limit=20)}
     if name == "predictions":
         return {"predictions": core.rows("SELECT * FROM predictions ORDER BY ts DESC LIMIT 500"),
-                "stats": engine.prediction_stats()}
+                "stats": engine.prediction_stats(), "report": proof.forecast_report()}
     if name == "lessons":
         return {"lessons": core.rows("SELECT * FROM lessons ORDER BY ts DESC LIMIT 200")}
     if name == "gems":
@@ -291,6 +318,17 @@ def action(body: dict) -> dict:
         company.start(symbol, force=True)
         return {"ok": True, "message": f"Added {symbol}{' (' + name + ')' if name else ''}. Fetching its price history, "
                                        "news and company details now; open it in about half a minute."}
+    elif kind == "proof_run":
+        if core.kv_get("proof_running", False):
+            return {"ok": True, "message": "The proof run is already going."}
+        def go():
+            core.kv_set("proof_running", True)
+            try:
+                proof.run()
+            finally:
+                core.kv_set("proof_running", False)
+        threading.Thread(target=go, daemon=True).start()
+        return {"ok": True, "message": "Started. It tests every rule on 300 stocks and takes several minutes. Reload the Proof page later."}
     elif kind == "device_signout":
         return {"ok": True, "message": f"Signed out {auth.revoke(str(body.get('id', '')))} device(s)."}
     elif kind == "holding_set":
