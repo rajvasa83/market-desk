@@ -1,5 +1,6 @@
 """Everything that needs no AI: alerts, notifications, prediction scoring, gem screening, health."""
 import os
+from collections import deque
 import re
 import subprocess
 import time
@@ -104,7 +105,8 @@ def similar(a: str, b: str, ignore: set[str] = frozenset()) -> bool:
 
 
 def publisher(item: dict) -> str:
-    return re.sub(r"^https?://(www\.)?([^/]+).*$", r"\2", item["url"] or "") or item["source"]
+    host = re.sub(r"^https?://(www\.)?([^/]+).*$", r"\2", item["url"] or "")
+    return item["source"] if not host or host.endswith("news.google.com") else host
 
 
 def check_news() -> int:
@@ -136,6 +138,64 @@ def check_news() -> int:
             fired += 1
             sent.append(title)
     return fired
+
+
+TICKS: dict[str, deque] = {}   # symbol -> recent (time, price), from the live feed
+LAST: dict[str, tuple] = {}    # symbol -> (price, change % on the day, time)
+
+
+def record_tick(symbol: str, price: float, change_pct: float | None, at: float) -> None:
+    TICKS.setdefault(symbol, deque(maxlen=400)).append((at, price))
+    LAST[symbol] = (price, change_pct, at)
+
+
+def check_sudden(now: float | None = None) -> int:
+    """A watched stock that moved 2% (config) in five minutes, or any other stock 4%, or 10% on the day."""
+    now = now or time.time()
+    config = core.config()
+    mine = {s["symbol"] for s in core.watch_symbols()}
+    names = {}
+    fired = 0
+    flood = core.one("SELECT COUNT(*) AS n FROM alerts WHERE symbol = '' AND kind = 'sudden move' AND ts > ?",
+                     now - 3600)["n"]
+    for symbol, ticks in list(TICKS.items()):
+        if not ticks or now - ticks[-1][0] > 120:
+            continue
+        at, price = ticks[-1]
+        mine_now = symbol in mine
+        if not mine_now and (price < 20 or flood >= 8):
+            continue
+        old = next(((t, p) for t, p in list(ticks) if now - t <= 300), None)
+        reasons = []
+        if old and old[1] and at - old[0] >= 60:
+            move = (price / old[1] - 1) * 100
+            if abs(move) >= (config.get("sudden_move_percent", 2) if mine_now else config.get("market_sudden_percent", 4)):
+                reasons.append((f"sudden:{symbol}:{'up' if move > 0 else 'down'}:{int(now // 1800)}",
+                                f"{move:+.1f}% in {max(1, round((at - old[0]) / 60))} min"))
+        day = LAST.get(symbol, (0, None, 0))[1]
+        if not mine_now and day is not None and abs(day) >= config.get("market_day_percent", 10):
+            reasons.append((f"liveday:{symbol}:{core.today()}", f"{day:+.1f}% on the day"))
+        for key, text in reasons:
+            if not names:
+                names = {r["symbol"]: r["name"] for r in core.rows("SELECT symbol, name FROM universe")}
+            label = symbol if mine_now else f"{symbol} ({names.get(symbol, '')})"
+            if alert(key, symbol if mine_now else "", "sudden move", f"{label} {text}, now {price:g}"):
+                fired += 1
+                flood += 0 if mine_now else 1
+    return fired
+
+
+def live_movers(limit: int = 15, now: float | None = None) -> dict:
+    now = now or time.time()
+    names = {r["symbol"]: r["name"] for r in core.rows("SELECT symbol, name FROM universe")}
+    seen = [(s, p, c, t) for s, (p, c, t) in list(LAST.items()) if c is not None and now - t < 900 and p >= 20]
+    seen.sort(key=lambda r: r[2])
+
+    def show(r):
+        return {"symbol": r[0], "name": names.get(r[0], ""), "price": round(r[1], 2), "change_pct": round(r[2], 2),
+                "asof": r[3]}
+    return {"tracked": len(seen), "gainers": [show(r) for r in seen[::-1][:limit] if r[2] > 0],
+            "losers": [show(r) for r in seen[:limit] if r[2] < 0]}
 
 
 def check_market() -> int:

@@ -16,6 +16,7 @@ os.environ.setdefault("MARKET_DESK_DATA", tempfile.mkdtemp(prefix="desk-test-"))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pandas as pd  # noqa: E402
 
+os.environ["MARKET_DESK_OFFLINE"] = "1"
 from desk import analyst, core, engine, markets, server, sources  # noqa: E402
 
 engine.notify = lambda *a: None

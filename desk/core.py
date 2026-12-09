@@ -1,5 +1,6 @@
 """Paths, settings, India time and the SQLite database."""
 import json
+import re
 import os
 import sqlite3
 import threading
@@ -133,14 +134,20 @@ def market_open(day: datetime | None = None) -> bool:
     return trading_day(day) and (9, 15) <= (day.hour, day.minute) <= (15, 30)
 
 
+def short_name(name: str) -> str:
+    """'KEI Industries Ltd.' -> 'KEI Industries', which is how headlines write it."""
+    return re.sub(r"\s+(ltd\.?|limited)\s*$", "", name, flags=re.I)
+
+
 def watch_symbols() -> list[dict]:
     """The configured watchlist plus stocks added from the dashboard (holdings imports included)."""
     listed = list(config()["stocks"])
     known = {s["symbol"] for s in listed} | {s["nse"] for s in listed}
-    for row in rows("SELECT symbol, name FROM stocks"):
+    for row in rows("SELECT s.symbol, COALESCE(NULLIF(s.name, ''), u.name) AS name FROM stocks s "
+                    "LEFT JOIN universe u ON u.symbol = s.symbol"):
         if row["symbol"] not in known:
             listed.append({"symbol": row["symbol"], "name": row["name"] or row["symbol"], "nse": row["symbol"],
-                           "yahoo": row["symbol"] + ".NS", "match": [row["name"]] if row["name"] else []})
+                           "yahoo": row["symbol"] + ".NS", "match": [short_name(row["name"])] if row["name"] else []})
     return listed
 
 

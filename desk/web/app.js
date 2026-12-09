@@ -131,6 +131,13 @@ const sideTag = (s) => el('span', { class: s === 'long' ? 'up' : 'down' }, s);
 const stateTag = (s) => el('span', { class: s.provisional ? 'tag warn' : 'tag' }, s.provisional ? 'provisional' : 'final');
 const signalRows = (list, plan) => list.map((s) => [when(s.ts), stockLink(s.symbol), s.strategy + ' ' + s.name, s.cat, sideTag(s.side), num(s.price), num(s.stop), num(s.target), stateTag(s),
   plan && s.stop !== null && s.target !== null ? button('Make plan', { type: 'signal_to_plan', id: s.id }) : null]);
+const liveBlock = (live) => {
+  const rows = (list) => list.map((m) => [stockLink(m.symbol), m.name, num(m.price), signed(m.change_pct)]);
+  const heads = ['Stock', 'Company', '>Price', '>Change today'];
+  return [h2('Live now'), live && live.tracked ? muted('Moves so far today, from Yahoo\'s live feed, for shares that traded in the last 15 minutes (' + live.tracked + ' tracked).') : muted('Waiting for the live feed. It only runs while the market is open.'),
+    el('div', { class: 'cols' }, card(el('b', {}, 'Rising'), table(heads, rows(live ? live.gainers : []), 'None yet.')), card(el('b', {}, 'Falling'), table(heads, rows(live ? live.losers : []), 'None yet.'))),
+    h2('End of day, from NSE files')];
+};
 const signalHeads = ['When', 'Stock', 'Strategy', 'Category', 'Side', '>Price', '>Stop', '>Target', 'Status', ''];
 
 const views = {
@@ -197,12 +204,22 @@ const views = {
         [['', el('b', {}, 'Nifty 50'), '', ...PERIOD_NAMES.map(([p]) => signed(bench[p])), '', '']].concat(rows.map((r) => [r.rank[period] ?? '—', r.name, r.live ? el('span', { title: 'as of ' + when(r.live.asof) }, signed(r.live.change_pct)) : '—', ...PERIOD_NAMES.map(([p]) => signed(r.ret[p])), signed(r.vs[period]), moved(r.moved[period])])),
         'The index files have not been downloaded yet.'),
       h2('Industries (Nifty Total Market, ' + label + ')'), note ? muted(note) : null,
-      table(['Industry', '>Stocks', '>Median', '>Rising %', 'Best', 'Worst'], industries.map((i) => { const t = i.stats[period]; return [i.industry, i.count, signed(t.median), t.up === null ? '—' : Math.round(t.up) + '%', nameRet(t.best), nameRet(t.worst)]; }), 'No stock prices stored yet.'),
+      muted('Click an industry to see every company in it.'),
+      table(['Industry', '>Stocks', '>Median', '>Rising %', 'Best', 'Worst'], industries.map((i) => { const t = i.stats[period]; return [el('a', { href: '#industry/' + encodeURIComponent(i.industry) }, i.industry), i.count, signed(t.median), t.up === null ? '—' : Math.round(t.up) + '%', nameRet(t.best), nameRet(t.worst)]; }), 'No stock prices stored yet.'),
       h2('Your themes (edit config.json)'),
       d.themes.length ? el('div', { class: 'cols' }, d.themes.map((t) => { const x = t.stats[period]; return card(el('b', {}, t.theme), muted('Median ' + (x.median === null ? '—' : x.median + '%') + ' · rising ' + (x.up === null ? '—' : Math.round(x.up) + '%') + ' · ' + label),
         table(['Stock', '>' + label], t.members.map((m) => [stockLink(m.symbol), signed(m[period])]), 'No prices for these stocks yet.'), t.missing.length ? muted('Not found: ' + t.missing.join(', ')) : null); })) : empty('No themes in config.json.')];
   },
-  movers: (d) => {
+  industry: (d) => {
+    const rows = [...d.stocks].sort((a, b) => (b[period] ?? -1e9) - (a[period] ?? -1e9));
+    return [muted(d.stocks.length + ' companies from the Nifty Total Market list' + (d.asof ? ', end of day ' + d.asof : '') + '. Sorted by the period chosen. Click a symbol for its details.'),
+      el('div', { class: 'row' }, el('a', { href: '#sectors' }, '← Back to Sectors'), periodPicker()),
+      table(['Stock', 'Company', '>Price', ...PERIOD_NAMES.map((p) => '>' + p[1]), '>Turnover cr', '>Delivery %', ''],
+        rows.map((r) => [stockLink(r.symbol), r.name, num(r.price), ...PERIOD_NAMES.map(([p]) => signed(r[p])), num(r.turnover_cr), num(r.delivery_pct, 1),
+          r.mine ? el('span', { class: 'tag' }, 'mine') : button('Add', { type: 'stock_add', symbol: r.symbol })]), 'No companies found for this industry.')];
+  },
+  movers: (d) => [liveBlock(d.live), ...views.moversDaily(d)],
+  moversDaily: (d) => {
     const label = PERIOD_NAMES.find((p) => p[0] === period)[1];
     const part = d.periods[period];
     if (!part) return [el('div', { class: 'row' }, el('button', { onclick: () => { moversAll = !moversAll; draw(true); } }, moversAll ? 'Only the 751 companies' : 'Show all NSE shares')), empty('Nothing yet. Needs the NSE price files and the company list.')];
@@ -225,9 +242,23 @@ const views = {
   files: (d) => [muted('One running file per company: notes, results, filings, news, plans and predictions.'),
     el('div', { class: 'grid' }, d.stocks.map((s) => card(el('b', {}, stockLink(s.symbol)), muted(s.name), muted(s.notes + ' notes · ' + s.findings + ' findings · ' + s.filings + ' filings'))))],
   stock: (d) => {
+    const c = d.company || {};
+    const about = [
+      el('div', { class: 'row' },
+        d.industry ? el('a', { href: '#industry/' + encodeURIComponent(d.industry) }, 'Industry: ' + d.industry) : null,
+        d.watched ? null : button('Add to my stocks', { type: 'stock_add', symbol: d.stock.symbol })),
+      d.fetching ? muted('Fetching company details… this page updates by itself.') : null,
+      c.error ? muted('No company details: ' + c.error) : null,
+      c.figures ? [h2('Company'), muted([c.sector, c.industry].filter(Boolean).join(' · ') + '. From Yahoo Finance: can be late or wrong, so check anything important against the filings.'),
+        el('div', { class: 'grid' }, c.figures.filter((f) => f[1] !== null).map(([label, v]) => card(muted(label), el('div', { class: 'num' }, num(v))))),
+        c.summary ? card(c.summary) : null] : null,
+      c.quarters && c.quarters.length ? [h2('Quarterly results, Rs crore'), table(['Quarter ending', '>Sales', '>EBITDA', '>Net profit', '>Earnings per share'],
+        c.quarters.map((q) => [q.quarter, num(q.sales), num(q.ebitda), num(q.profit), num(q.eps)]))] : null,
+      c.dividends && c.dividends.length ? [h2('Dividends'), table(['Date', '>Rs per share'], c.dividends.map((x) => [x[0], num(x[1])]))] : null,
+    ].flat();
     const note = el('input', { size: 70, placeholder: 'Add your own note…' });
     const s = d.stock;
-    return [muted(s.name), el('div', { class: 'num' }, num(s.price), ' ', pct(s.change_pct)),
+    return [muted(s.name), el('div', { class: 'num' }, num(s.price), ' ', pct(s.change_pct)), ...about,
       el('div', { class: 'row' }, note, el('button', { onclick: () => post({ type: 'note_add', symbol: s.symbol, text: note.value }) }, 'Add note')),
       h2('Chart'), el('div', { class: 'row' }, ['D', '15m', '5m'].map((t) => el('a', { href: '#stock/' + encodeURIComponent(s.symbol) + '/' + t, class: t === d.chart.tf ? 'tag' : null }, t))),
       svgChart(d.chart), muted(d.chart.status),
@@ -288,22 +319,25 @@ const views = {
 
 let filingsAll = false;
 let shown = '';
+let retry = 0;
 async function draw(force) {
   const [name, arg, arg2] = (location.hash.slice(1) || 'home').split('/');
   const view = views[name] ? name : 'home';
   const nav = document.getElementById('nav');
-  nav.replaceChildren(el('b', {}, 'Market Desk'), ...PAGES.map(([id, label]) => el('a', { href: '#' + id, class: id === view || (view === 'stock' && id === 'files') ? 'on' : null }, label)));
+  nav.replaceChildren(el('b', {}, 'Market Desk'), ...PAGES.map(([id, label]) => el('a', { href: '#' + id, class: id === view || (view === 'stock' && id === 'files') || (view === 'industry' && id === 'sectors') ? 'on' : null }, label)));
   // do not wipe a box the user is typing in
   const active = document.activeElement;
   if (!force && active && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName)) return;
   if (!force && [...document.querySelectorAll('main input, main textarea')].some((i) => i.value)) return;
-  const query = view === 'stock' ? '?symbol=' + encodeURIComponent(decodeURIComponent(arg || '')) + '&tf=' + encodeURIComponent(arg2 || 'D') : view === 'filings' && filingsAll ? '?all=1' : view === 'movers' && moversAll ? '?universe=all' : '';
+  const query = view === 'stock' ? '?symbol=' + encodeURIComponent(decodeURIComponent(arg || '')) + '&tf=' + encodeURIComponent(arg2 || 'D') : view === 'industry' ? '?name=' + encodeURIComponent(decodeURIComponent(arg || '')) : view === 'filings' && filingsAll ? '?all=1' : view === 'movers' && moversAll ? '?universe=all' : '';
   const main = document.getElementById('main');
   try {
     const res = await fetch('/api/' + view + query);
     if (!res.ok) throw new Error(res.status);
     const data = await res.json();
-    const title = view === 'stock' ? decodeURIComponent(arg || '') : PAGES.find((p) => p[0] === view)[1];
+    clearTimeout(retry);
+    if (data.fetching) retry = setTimeout(() => draw(), 4000);
+    const title = view === 'stock' || view === 'industry' ? decodeURIComponent(arg || '') : PAGES.find((p) => p[0] === view)[1];
     const text = JSON.stringify(data) + view + (arg || '') + (arg2 || '');
     if (!force && text === shown) return;
     shown = text;

@@ -99,29 +99,63 @@ def collector_loop(names: list[str], stop: threading.Event) -> None:
 
 
 def stream_loop(stop: threading.Event) -> None:
-    """Yahoo's live feed. The once-a-minute collector covers any gap."""
+    """Yahoo's live feed for the watchlist and, unless switched off, the 751 Nifty Total Market companies. Stocks added
+    later are subscribed within seconds. The once-a-minute collector covers any gap."""
     last_saved: dict[str, float] = {}
+
+    def wanted() -> tuple[dict, set]:
+        base = sources.yahoo_map()
+        mapping = dict(base)
+        if core.config().get("live_market", True):
+            for row in core.rows("SELECT symbol FROM universe WHERE tm = 1"):
+                mapping.setdefault(row["symbol"] + ".NS", row["symbol"])
+        return mapping, set(base.values())
+
     while not stop.is_set():
+        alive = threading.Event()
+        alive.set()
         try:
             import yfinance as yf
-            mapping = sources.yahoo_map()
+            mapping, mine = wanted()
 
             def on_tick(message: dict) -> None:
-                symbol = mapping.get(message.get("id"))
+                key = message.get("id") or ""
+                symbol = mapping.get(key)
                 if not symbol or message.get("price") is None or not message.get("time"):
                     return
                 if time.time() - last_saved.get(symbol, 0) < 1:
                     return
                 last_saved[symbol] = time.time()
                 change = message.get("change_percent")
-                sources.save_quote(symbol, float(message["price"]), None if change is None else round(float(change), 2),
-                                   min(float(message["time"]) / 1000, time.time()), "Yahoo live")
+                change = None if change is None else round(float(change), 2)
+                at = min(float(message["time"]) / 1000, time.time())
+                if symbol in mine:
+                    sources.save_quote(symbol, float(message["price"]), change, at, "Yahoo live")
+                if not key.startswith("^") and "=" not in key:
+                    engine.record_tick(symbol, float(message["price"]), change, at)
 
             socket = yf.WebSocket(verbose=False)
             socket.subscribe(list(mapping))
+
+            def keep_current() -> None:
+                while alive.is_set() and not stop.wait(10):
+                    try:
+                        fresh, now_mine = wanted()
+                        new = [k for k in fresh if k not in mapping]
+                        mapping.update(fresh)
+                        mine.clear()
+                        mine.update(now_mine)
+                        if new:
+                            socket.subscribe(new)
+                    except Exception as error:
+                        core.log(f"live stream update: {type(error).__name__}: {error}")
+
+            threading.Thread(target=keep_current, daemon=True).start()
             socket.listen(on_tick)
         except Exception as error:  # reconnect after any failure
             core.log(f"live stream: {type(error).__name__}: {error}")
+        finally:
+            alive.clear()
         stop.wait(30)
 
 
@@ -132,6 +166,7 @@ def watch_loop(stop: threading.Event) -> None:
             engine.check_filings()
             engine.check_news()
             engine.check_market()
+            engine.check_sudden()
         except Exception as error:
             core.log(f"alert check failed: {type(error).__name__}: {error}")
         stop.wait(3)
@@ -172,7 +207,7 @@ def serve() -> None:
         threading.Thread(target=collector_loop, args=(["xts_prices"], stop), daemon=True),
         threading.Thread(target=collector_loop, args=(["filings", "news", "calendar", "deals"], stop), daemon=True),
         threading.Thread(target=collector_loop, args=(["history", "history_backfill", "bhavcopy"], stop), daemon=True),
-        threading.Thread(target=collector_loop, args=(["stock_news"], stop), daemon=True),
+        threading.Thread(target=collector_loop, args=(["stock_news", "market_headlines"], stop), daemon=True),
         threading.Thread(target=collector_loop, args=(["universe", "index_files"], stop), daemon=True),
         threading.Thread(target=stream_loop, args=(stop,), daemon=True),
         threading.Thread(target=watch_loop, args=(stop,), daemon=True),

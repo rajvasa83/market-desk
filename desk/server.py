@@ -9,7 +9,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import analyst, core, engine, markets, scanner
+from . import analyst, company, core, engine, markets, scanner, sources
 
 WEB = core.ROOT / "desk" / "web"
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css"}
@@ -81,6 +81,37 @@ def _scanner_page() -> dict:
             "categories": list(scanner.spec()["categories"])}
 
 
+def _stock_page(symbol: str, tf: str) -> dict:
+    stock = company.info(symbol)
+    watched = stock["watched"]
+    fetching = company.start(symbol) if stock["yahoo"] else False
+    record = company.details(symbol) or {}
+    daily = core.rows("SELECT date, close, volume, prev_close FROM daily WHERE symbol=? ORDER BY date DESC LIMIT 120",
+                      symbol)
+    shown = next((s for s in _stocks() if s["symbol"] == symbol), None) or {"symbol": symbol, "name": stock["name"]}
+    if shown.get("price") is None and daily:  # not on the live feed: the last close
+        last, before = daily[0], daily[0]["prev_close"] or (daily[1]["close"] if len(daily) > 1 else None)
+        shown = {**shown, "price": last["close"],
+                 "change_pct": round((last["close"] / before - 1) * 100, 2) if before else None}
+    if watched:
+        filings = core.rows("SELECT * FROM filings WHERE symbol=? ORDER BY published DESC LIMIT 60", symbol)
+        news = core.rows("SELECT * FROM news WHERE ','||symbols||',' LIKE ? ORDER BY published DESC LIMIT 30",
+                         f"%,{symbol},%")
+    else:
+        filings = [f for f in core.rows("SELECT * FROM filings WHERE symbol='' ORDER BY published DESC")
+                   if sources.match_text(f["company"], [stock])][:40]
+        news = record.get("news", [])
+    listed = core.one("SELECT industry FROM universe WHERE symbol=?", stock["nse"])
+    return {"stock": shown, "watched": watched, "fetching": fetching, "company": record,
+            "industry": listed["industry"] if listed else None,
+            "findings": core.rows("SELECT * FROM findings WHERE symbol=? ORDER BY ts DESC LIMIT 100", symbol),
+            "filings": filings, "news": news,
+            "plans": core.rows("SELECT * FROM plans WHERE symbol=? ORDER BY ts DESC", symbol),
+            "predictions": core.rows("SELECT * FROM predictions WHERE symbol=? ORDER BY ts DESC", symbol),
+            "daily": daily, "chart": scanner.chart(symbol, tf),
+            "signals": _signals("WHERE symbol=?", symbol, limit=50)}
+
+
 def page(name: str, query: dict) -> dict:
     if name == "scanner":
         return _scanner_page()
@@ -89,7 +120,7 @@ def page(name: str, query: dict) -> dict:
     if name == "sectors":
         return markets.sector_page()
     if name == "movers":
-        return markets.movers(query.get("universe", ["tm"])[0])
+        return {**markets.movers(query.get("universe", ["tm"])[0]), "live": engine.live_movers()}
     if name == "home":
         return {"quotes": _quotes(), "feeds": engine.feed_health(), "usage": analyst.usage(),
                 "alerts": core.rows("SELECT * FROM alerts ORDER BY ts DESC LIMIT 25"),
@@ -100,18 +131,9 @@ def page(name: str, query: dict) -> dict:
     if name in ("stocks", "files"):
         return {"stocks": _stocks()}
     if name == "stock":
-        symbol = query.get("symbol", [""])[0]
-        return {"stock": next((s for s in _stocks() if s["symbol"] == symbol), {"symbol": symbol, "name": symbol}),
-                "findings": core.rows("SELECT * FROM findings WHERE symbol=? ORDER BY ts DESC LIMIT 100", symbol),
-                "filings": core.rows("SELECT * FROM filings WHERE symbol=? ORDER BY published DESC LIMIT 60", symbol),
-                "news": core.rows("SELECT * FROM news WHERE ','||symbols||',' LIKE ? ORDER BY published DESC LIMIT 30",
-                                  f"%,{symbol},%"),
-                "plans": core.rows("SELECT * FROM plans WHERE symbol=? ORDER BY ts DESC", symbol),
-                "predictions": core.rows("SELECT * FROM predictions WHERE symbol=? ORDER BY ts DESC", symbol),
-                "daily": core.rows("SELECT date, close, volume FROM daily WHERE symbol=? ORDER BY date DESC LIMIT 120",
-                                   symbol),
-                "chart": scanner.chart(symbol, query.get("tf", ["D"])[0]),
-                "signals": _signals("WHERE symbol=?", symbol, limit=50)}
+        return _stock_page(query.get("symbol", [""])[0], query.get("tf", ["D"])[0])
+    if name == "industry":
+        return markets.industry_members(query.get("name", [""])[0])
     if name == "findings":
         return {"findings": core.rows("SELECT * FROM findings ORDER BY ts DESC LIMIT 300"), "reports": _reports(limit=30)}
     if name == "plans":
@@ -244,11 +266,17 @@ def action(body: dict) -> dict:
         core.insert("findings", ts=now, symbol=body["symbol"].upper()[:20], kind="company_note",
                     headline=body["text"].strip()[:300], detail="", source="your note", url="")
     elif kind == "stock_add":
-        symbol = body["symbol"].strip().upper()
-        if not re.fullmatch(r"[A-Z0-9&-]{2,20}", symbol):
-            return {"ok": False, "error": "that is not an NSE symbol"}
-        core.run("INSERT OR IGNORE INTO stocks (symbol, name) VALUES (?,?)", symbol, body.get("name", "").strip()[:100]
-                 or None)
+        symbol, problem = company.resolve(body.get("symbol", ""), body.get("name", ""))
+        if not symbol:
+            return {"ok": False, "error": problem}
+        if any(symbol in (s["symbol"], s["nse"]) for s in core.watch_symbols()):
+            return {"ok": True, "message": f"{symbol} is already on your list."}
+        row = core.one("SELECT name FROM universe WHERE symbol=?", symbol)
+        name = row["name"] if row else body.get("name", "").strip()[:100] or None
+        core.run("INSERT OR REPLACE INTO stocks (symbol, name) VALUES (?,?)", symbol, name)
+        company.start(symbol, force=True)
+        return {"ok": True, "message": f"Added {symbol}{' (' + name + ')' if name else ''}. Fetching its price history, "
+                                       "news and company details now; open it in about half a minute."}
     elif kind == "holdings_import":
         count = import_holdings([row for row in csv.reader(io.StringIO(body["csv"]))])
         return {"ok": count > 0, "count": count, "error": None if count else

@@ -60,6 +60,10 @@
   "auto_apply_changes": false,
   "market_scan": false,
   "big_move_percent": 5,
+  "sudden_move_percent": 2,
+  "market_sudden_percent": 4,
+  "market_day_percent": 10,
+  "live_market": true,
   "notify_windows": true,
   "ntfy_topic": ""
 }

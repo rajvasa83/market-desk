@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
+os.environ["MARKET_DESK_OFFLINE"] = "1"
 from desk import analyst, core, engine, scanner, server, service, sources  # noqa: E402
 from desk import indicators as ta  # noqa: E402
 from desk import strategies as S  # noqa: E402

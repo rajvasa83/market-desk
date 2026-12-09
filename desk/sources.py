@@ -458,10 +458,10 @@ def store_history(data, mapping: dict[str, str], today: str) -> int:
     return count
 
 
-def history_backfill() -> int:
+def history_backfill(stocks: list[dict] | None = None) -> int:
     """Two years of Yahoo daily bars for the watchlist: the 200-day average and 52-week levels need them."""
     import yfinance as yf
-    mapping = {s["yahoo"]: s["symbol"] for s in core.watch_symbols() if s.get("yahoo")}
+    mapping = {s["yahoo"]: s["symbol"] for s in stocks or core.watch_symbols() if s.get("yahoo")}
     if not mapping:
         return 0
     data = yf.download(list(mapping), period="2y", interval="1d", group_by="ticker", progress=False,
@@ -479,34 +479,72 @@ def bhav_deep() -> int:
 JUNK = re.compile(r"share price (today|live)|stock price live|latest stock news|^what is ", re.I)
 
 
+def news_for(stock: dict) -> list[dict]:
+    """The last week's headlines that actually name this company."""
+    names = [m for m in dict.fromkeys([stock["name"], *stock.get("match", [])]) if m and "(" not in m]
+    if not names:
+        return []
+    query = " OR ".join(f'"{n}"' for n in names) + " when:7d"
+    url = "https://news.google.com/rss/search?" + urllib.parse.urlencode(
+        {"q": query, "hl": "en-IN", "gl": "IN", "ceid": "IN:en"})
+    out = []
+    for item in rss_items(fetch(url)):
+        publisher = _clean(item.get("source"), 60) or "Google News"
+        title = _clean(item.get("title"), 300).removesuffix(f" - {publisher}")
+        if title and not JUNK.search(title) and match_text(title, [stock]):
+            out.append({"id": _id(_norm(title)), "title": title, "url": _web(item.get("link")), "source": publisher,
+                        "published": min(when(item.get("pubDate", "")), time.time())})
+    return sorted(out, key=lambda n: -n["published"])
+
+
+def store_news(items: list[dict], symbol: str) -> int:
+    return sum(core.run(
+        "INSERT OR IGNORE INTO news (id, title, url, source, symbols, gold, published, fetched) "
+        "VALUES (?,?,?,?,?,0,?,?)", n["id"], n["title"], n["url"], n["source"], symbol, n["published"],
+        time.time()).rowcount for n in items)
+
+
 def stock_news() -> int:
-    """A Google News search per company. Only headlines that actually name the company are kept."""
+    """A Google News search per company."""
     added, errors, stocks = 0, [], core.watch_symbols()
     for stock in stocks:
-        names = [m for m in dict.fromkeys([stock["name"], *stock.get("match", [])]) if m and "(" not in m]
-        if not names:
-            continue
-        query = " OR ".join(f'"{n}"' for n in names) + " when:7d"
-        url = "https://news.google.com/rss/search?" + urllib.parse.urlencode(
-            {"q": query, "hl": "en-IN", "gl": "IN", "ceid": "IN:en"})
         try:
-            items = rss_items(fetch(url))
+            added += store_news(news_for(stock), stock["symbol"])
         except (OSError, http.client.HTTPException, ET.ParseError) as error:
             errors.append(f"{stock['symbol']}: {error}")
-            continue
-        for item in items:
-            publisher = _clean(item.get("source"), 60) or "Google News"
-            title = _clean(item.get("title"), 300).removesuffix(f" - {publisher}")
-            if not title or JUNK.search(title) or not match_text(title, [stock]):
-                continue
-            key = _id(_norm(title))
-            added += core.run(
-                "INSERT OR IGNORE INTO news (id, title, url, source, symbols, gold, published, fetched) "
-                "VALUES (?,?,?,?,?,0,?,?)", key, title, _web(item.get("link")), publisher, stock["symbol"],
-                min(when(item.get("pubDate", "")), time.time()), time.time()).rowcount
         time.sleep(1)
     if errors and len(errors) >= len(stocks) // 2:
         raise OSError("; ".join(errors)[:300])
+    return added
+
+
+HEADLINE_SEARCHES = ["Sensex Nifty", "RBI", "Fed rate decision", "crude oil Brent", "gold price", "SEBI",
+                     "India stocks crash OR surge OR plunge OR rally"]
+
+
+def market_headlines() -> int:
+    """Google News gathers many publishers within minutes: the quickest free way to see big stories break."""
+    added, errors, stocks = 0, 0, core.watch_symbols()
+    for query in HEADLINE_SEARCHES:
+        url = "https://news.google.com/rss/search?" + urllib.parse.urlencode(
+            {"q": query + " when:2h", "hl": "en-IN", "gl": "IN", "ceid": "IN:en"})
+        try:
+            items = rss_items(fetch(url))
+        except (OSError, http.client.HTTPException, ET.ParseError):
+            errors += 1
+            continue
+        for item in items[:15]:
+            publisher = _clean(item.get("source"), 60) or "Google News"
+            title = _clean(item.get("title"), 300).removesuffix(f" - {publisher}")
+            if title and not JUNK.search(title):
+                added += core.run(
+                    "INSERT OR IGNORE INTO news (id, title, url, source, symbols, gold, published, fetched) "
+                    "VALUES (?,?,?,?,?,0,?,?)", _id(_norm(title)), title, _web(item.get("link")), publisher,
+                    ",".join(match_text(title, stocks)), min(when(item.get("pubDate", "")), time.time()),
+                    time.time()).rowcount
+        time.sleep(1)
+    if errors == len(HEADLINE_SEARCHES):
+        raise OSError("Google News unreachable")
     return added
 
 
@@ -544,7 +582,7 @@ def deals() -> int:
     return added
 
 
-COLLECTORS = {"stock_news": (stock_news, 900), "deals": (deals, 1800), "prices": (prices, 60), "metals": (metals, 60), "filings": (filings, 180), "news": (news, 300),
+COLLECTORS = {"stock_news": (stock_news, 300), "market_headlines": (market_headlines, 300), "deals": (deals, 1800), "prices": (prices, 60), "metals": (metals, 60), "filings": (filings, 60), "news": (news, 120),
               "calendar": (calendar, 3 * 3600), "bhavcopy": (bhavcopy, 1800), "history": (history, 6 * 3600),
               "history_backfill": (history_backfill, 24 * 3600), "index_files": (index_files, 1800),
               "universe": (universe, 24 * 3600), "xts_prices": (xts_prices, 30)}

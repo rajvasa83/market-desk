@@ -14,6 +14,7 @@ from unittest import mock
 
 os.environ.setdefault("MARKET_DESK_DATA", tempfile.mkdtemp(prefix="desk-test-"))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+os.environ["MARKET_DESK_OFFLINE"] = "1"
 from desk import core, engine, scanner, sources, xts  # noqa: E402
 
 engine.notify = lambda *a: None

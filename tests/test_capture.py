@@ -21,6 +21,7 @@ from pathlib import Path
 
 os.environ["MARKET_DESK_DATA"] = tempfile.mkdtemp(prefix="desk-capture-")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+os.environ["MARKET_DESK_OFFLINE"] = "1"
 from desk import core, server  # noqa: E402
 
 TEMPLATE = (Path(__file__).resolve().parent.parent / "browser" / "marwadi-capture.template.js").read_text(encoding="utf-8")

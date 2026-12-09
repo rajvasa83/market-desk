@@ -134,7 +134,8 @@ def members(kind: str = "tm") -> pd.DataFrame:
     if not found:
         return pd.DataFrame(columns=["name", "industry", "tm"])
     out = pd.DataFrame(found)
-    out["desk"] = out["symbol"].map(lambda s: aliases().get(s, s))
+    known = aliases()
+    out["desk"] = out["symbol"].map(lambda s: known.get(s, s))
     return out.drop_duplicates("desk").set_index("desk")[["name", "industry", "tm"]]
 
 
@@ -263,6 +264,23 @@ def movers(kind: str = "tm", data: dict | None = None) -> dict:
         lose = valid[valid["ret_" + p] < 0].nsmallest(TOP, "ret_" + p)
         out["periods"][p] = {"n": int(len(valid)), "gainers": rows(gain, p), "losers": rows(lose, p)}
     return out
+
+
+def industry_members(name: str, data: dict | None = None) -> dict:
+    """Every company of one industry (Nifty Total Market list) with its returns."""
+    data = data or returns()
+    people = members("tm")
+    people = people[people["industry"] == name]
+    held = mine()
+    found = []
+    for symbol, person in people.iterrows():
+        row = data["frame"].loc[symbol] if data is not None and symbol in data["frame"].index else None
+        found.append({"symbol": symbol, "name": person["name"], "mine": symbol in held,
+                      "price": None if row is None else _r(row["price"]),
+                      "turnover_cr": None if row is None else _r(row["turnover_cr"]),
+                      "delivery_pct": None if row is None else _r(row["delivery_pct"], 1),
+                      **{p: None if row is None else _r(row["ret_" + p]) for p in PERIODS}})
+    return {"industry": name, "asof": data["asof"] if data else None, "stocks": found}
 
 
 def sector_page() -> dict:

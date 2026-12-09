@@ -12,7 +12,8 @@ from pathlib import Path
 
 os.environ["MARKET_DESK_DATA"] = tempfile.mkdtemp(prefix="desk-test-")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from desk import analyst, core, engine, server, service, sources  # noqa: E402
+os.environ["MARKET_DESK_OFFLINE"] = "1"
+from desk import company, analyst, core, engine, server, service, sources  # noqa: E402
 
 engine.notify = lambda *a: None  # no pop-ups from tests
 
@@ -141,6 +142,66 @@ class News(Base):
         found = sources.parse_deals(raw, "bulk deal", core.watch_symbols())
         self.assertEqual([(f["symbol"], f["title"]) for f in found],
                          [("SUPPETRO", "BUY 1000 shares at 680 by SOME FUND")])
+
+
+class Company(Base):
+    def setUp(self):
+        super().setUp()
+        core.insert("universe", symbol="KEI", name="KEI Industries Ltd.", industry="Capital Goods", series="EQ", tm=1,
+                    updated=time.time())
+
+    def test_symbol_or_name_resolves_and_the_name_is_filled_in(self):
+        for typed in (("kei", ""), ("", "KEI Industries"), ("kei ind", "")):
+            self.assertEqual(company.resolve(*typed), ("KEI", ""), typed)
+        self.assertIsNone(company.resolve("NOSUCHCO")[0])
+        original, company.start = company.start, lambda *a, **k: True
+        try:
+            self.assertTrue(server.action({"type": "stock_add", "symbol": "KEI"})["ok"])
+        finally:
+            company.start = original
+        added = next(s for s in core.watch_symbols() if s["symbol"] == "KEI")
+        self.assertEqual((added["name"], added["match"]), ("KEI Industries Ltd.", ["KEI Industries"]))
+        self.assertEqual(sources.match_text("KEI Industries wins cable order", [added]), ["KEI"])
+
+
+class Sudden(Base):
+    def setUp(self):
+        super().setUp()
+        engine.TICKS.clear()
+        engine.LAST.clear()
+
+    def test_watched_stock_alerts_at_two_percent_in_five_minutes(self):
+        now = time.time()
+        engine.record_tick("JASH", 100, 1.0, now - 200)
+        engine.record_tick("JASH", 102.5, 3.5, now)
+        self.assertEqual(engine.check_sudden(now), 1)
+        self.assertEqual(engine.check_sudden(now), 0)
+        self.assertEqual(core.one("SELECT symbol, kind FROM alerts")["symbol"], "JASH")
+
+    def test_other_stocks_need_a_bigger_move_and_never_wake_the_hourly_run(self):
+        now = time.time()
+        engine.record_tick("ZZZ", 100, 1.0, now - 200)
+        engine.record_tick("ZZZ", 103, 4.0, now)           # 3%: not enough for a stock that is not yours
+        self.assertEqual(engine.check_sudden(now), 0)
+        engine.record_tick("ZZZ", 105, 6.0, now + 1)       # 5%
+        self.assertEqual(engine.check_sudden(now + 1), 1)
+        self.assertEqual(core.one("SELECT symbol FROM alerts")["symbol"], "")
+
+    def test_penny_stocks_and_stale_ticks_are_ignored(self):
+        now = time.time()
+        engine.record_tick("PENNY", 10, 1, now - 200)
+        engine.record_tick("PENNY", 12, 20, now)
+        engine.record_tick("OLD", 100, 1, now - 900)
+        engine.record_tick("OLD", 120, 20, now - 600)
+        self.assertEqual(engine.check_sudden(now), 0)
+
+    def test_live_movers_lists_recent_ticks_only(self):
+        now = time.time()
+        engine.record_tick("UP", 100, 5.0, now - 10)
+        engine.record_tick("DOWN", 100, -6.0, now - 10)
+        engine.record_tick("GONE", 100, 9.0, now - 3000)
+        live = engine.live_movers(now=now)
+        self.assertEqual(([m["symbol"] for m in live["gainers"]], [m["symbol"] for m in live["losers"]]), (["UP"], ["DOWN"]))
 
 
 class Analyst(Base):
