@@ -221,10 +221,11 @@ def serve() -> None:
         threading.Thread(target=httpd.serve_forever, daemon=True),
         threading.Thread(target=collector_loop, args=(["prices"], stop), daemon=True),
         threading.Thread(target=collector_loop, args=(["metals"], stop), daemon=True),
+        threading.Thread(target=collector_loop, args=(["selfcheck"], stop), daemon=True),  # waits out the warm-up alone
         threading.Thread(target=collector_loop, args=(["filings", "news", "calendar", "deals"], stop), daemon=True),
         threading.Thread(target=collector_loop, args=(["history", "history_backfill", "bhavcopy"], stop), daemon=True),
         threading.Thread(target=collector_loop, args=(["stock_news", "market_headlines"], stop), daemon=True),
-        threading.Thread(target=collector_loop, args=(["universe", "index_files", "company_refresh", "selfcheck"], stop), daemon=True),
+        threading.Thread(target=collector_loop, args=(["universe", "index_files", "company_refresh"], stop), daemon=True),
         threading.Thread(target=stream_loop, args=(stop,), daemon=True),
         threading.Thread(target=market_streams, args=(stop,), daemon=True),
         threading.Thread(target=watch_loop, args=(stop,), daemon=True),

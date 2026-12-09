@@ -1,7 +1,7 @@
 """Market Desk command line.
 
   desk.py serve              start the service and dashboard (does nothing if already running)
-  desk.py set-password       make the password phones use on the public address (shown once)
+  desk.py set-password [pw]  set the password phones use on the public address (made for you and shown once if none given)
   desk.py collect [name]     fetch data once (all feeds, or one)
   desk.py run <job>          run one Claude job now: morning, hourly, close, gold, review
   desk.py preview <job>      show what that job would be told, without running Claude
@@ -32,9 +32,14 @@ def main(argv: list[str]) -> int:
         service.serve()
     elif what == "set-password":
         from desk import auth
-        password = auth.new_password()
-        auth.set_password(password)
-        print("New password for the public address (shown once, all phones are signed out):\n\n    " + password + "\n")
+        password = arg or auth.new_password()
+        problem = auth.weak(password) if arg else ""
+        if problem:
+            print(problem)
+        else:
+            auth.set_password(password)
+            print("Password changed. All phones are signed out." if arg else
+                  "New password for the public address (shown once, all phones are signed out):\n\n    " + password + "\n")
     elif what == "collect":
         for name in [arg] if arg in sources.COLLECTORS else sources.COLLECTORS:
             count = sources.collect(name)

@@ -20,17 +20,32 @@ def _git(*args: str) -> str:
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
+STARTED = time.time()
+WARM_UP = 300  # a freshly started service is busy loading data: pages are slow for a few minutes, which is not a fault
+
+
+def _try(page: str) -> tuple[float, str]:
+    start = time.time()
+    try:
+        urllib.request.urlopen(f"http://127.0.0.1:{core.config()['port']}/api/{page}", timeout=15).read()
+    except Exception as error:
+        return time.time() - start, type(error).__name__
+    return time.time() - start, ""
+
+
 def pages_slow_or_failing() -> list[str]:
-    port, bad = core.config()["port"], []
-    for page in PAGES:
-        start = time.time()
-        try:
-            urllib.request.urlopen(f"http://127.0.0.1:{port}/api/{page}", timeout=15).read()
-        except Exception as error:
-            bad.append(f"page {page} fails: {type(error).__name__}")
-            continue
-        if time.time() - start > 5:
-            bad.append(f"page {page} is slow ({time.time() - start:.0f} s)")
+    """A page is reported only if it is still slow or failing on a second look 20 seconds later."""
+    first = {page: _try(page) for page in PAGES}
+    suspects = [p for p, (seconds, error) in first.items() if error or seconds > 5]
+    if suspects:
+        time.sleep(20)
+    bad = []
+    for page in suspects:
+        seconds, error = _try(page)
+        if error:
+            bad.append(f"page {page} fails: {error}")
+        elif seconds > 5:
+            bad.append(f"page {page} is slow ({seconds:.0f} s)")
     return bad
 
 
@@ -54,6 +69,8 @@ def newer_libraries() -> list[str]:
 
 def run() -> int:
     """Returns how many problems it found. Library checks run weekly, GitHub daily, the rest every time."""
+    if time.time() - STARTED < WARM_UP and not os.environ.get("MARKET_DESK_OFFLINE"):
+        time.sleep(WARM_UP - (time.time() - STARTED))
     issues = [f"feed {f['name']} is stale: {f['error'] or 'no data'}" for f in engine.feed_health() if f["stale"] and f["name"] != "selfcheck"]
     issues += pages_slow_or_failing()
     if not os.environ.get("MARKET_DESK_OFFLINE"):

@@ -243,6 +243,17 @@ class SelfCheck(Base):
         self.assertIn("feed prices is stale: boom", saved["issues"])
         self.assertTrue(core.one("SELECT 1 AS x FROM alerts WHERE kind='desk health'"))
 
+    def test_a_page_slow_once_is_not_reported_if_fine_on_the_second_look(self):
+        from desk import selfcheck
+        answers = iter([(9.0, ""), (0.3, "")] + [(0.1, "")] * 40)
+        with mock.patch.object(selfcheck, "_try", side_effect=lambda page: next(answers)), mock.patch.object(selfcheck.time, "sleep"):
+            self.assertEqual(selfcheck.pages_slow_or_failing(), [])
+
+    def test_a_page_failing_twice_is_reported(self):
+        from desk import selfcheck
+        with mock.patch.object(selfcheck, "_try", return_value=(15.0, "TimeoutError")), mock.patch.object(selfcheck.time, "sleep"):
+            self.assertEqual(len(selfcheck.pages_slow_or_failing()), len(selfcheck.PAGES))
+
     def test_nothing_wrong_stores_an_empty_list(self):
         from desk import selfcheck
         with mock.patch.object(engine, "feed_health", return_value=[]), mock.patch.object(selfcheck, "pages_slow_or_failing", return_value=[]):
@@ -432,6 +443,12 @@ class Dashboard(Base):
         self.assertEqual(self.request("/api/home", headers=session)[0], 200)
         self.assertEqual(self.request("/api/action", {"type": "playbook_add", "text": "from a phone"}, session)[0], 200)
         self.assertEqual(self.request("/api/action", {"type": "playbook_add", "text": "x"}, {**session, "Origin": "https://evil.example"})[0], 403)
+
+    def test_easy_passwords_are_refused(self):
+        from desk import auth
+        for bad in ("admin", "admin12345678", "short1", "aaaaaaaaaaaa", "Password2026"):
+            self.assertTrue(auth.weak(bad), bad)
+        self.assertEqual(auth.weak("tiger-lamp-river7"), "")
 
     def test_too_many_wrong_passwords_lock_the_address_out(self):
         self.public()

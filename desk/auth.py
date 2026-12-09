@@ -26,6 +26,19 @@ def _hash(password: str, salt: bytes) -> str:
     return hashlib.pbkdf2_hmac("sha256", _normal(password), salt, 400_000).hex()
 
 
+COMMON = {"password", "admin", "administrator", "welcome", "letmein", "qwerty", "iloveyou", "changeme", "marketdesk"}
+
+
+def weak(password: str) -> str:
+    """Why a chosen password is too easy to guess for a public address, or ''."""
+    plain = _normal(password).decode()
+    if len(plain) < 10:
+        return "Too short: use at least 10 letters or digits (three words and a number works)."
+    if any(word in plain for word in COMMON) or len(set(plain)) < 5:
+        return "Too easy to guess: it contains a common word or repeats itself."
+    return ""
+
+
 def new_password() -> str:
     letters = "".join(secrets.choice(ALPHABET) for _ in range(16))
     return "-".join(letters[i:i + 4] for i in range(0, 16, 4))  # about 79 bits
