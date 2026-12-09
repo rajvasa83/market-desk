@@ -22,14 +22,6 @@ into `main`. This file lists what is still open and what was done in the same se
    Dv04 now has write access to `rajvasa83/market-desk`, and from 9 Dec 2026 changes go straight to `main` with no PR. The
    fork is kept for now; delete it whenever you like.
 
-### Waiting on Marwadi
-7. **XTS keys.** When Marwadi enables the market-data API: save the keys with `Add Marwadi API keys.cmd`, run
-   `desk.py xts-check`, restart. Still unchecked against Marwadi's own server: the address, the speed, and the futures rows
-   of the master file (Symphony's header and example for those rows disagree, so they are matched by content). This also
-   fills the Volume page's order-book buy and sell column and the optional `xts_mcx` futures.
-8. **The tab script on the real portfolio page.** It needs your login. Open the portfolio once; if the Data page shows
-   nothing, the page markup differs and `tables()` in `browser/marwadi-capture.template.js` is the place to change.
-
 ### Known soft spots
 9. **Backtests are in-sample** (20 stocks, 2 years of daily bars; intraday rules have about 5 sessions of 1-minute bars).
    The 149 strategies still on are not proven profitable. B08 needs 60-minute bars that are not stored.

@@ -15,14 +15,6 @@ WEB = core.ROOT / "desk" / "web"
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css"}
 
 
-def capture_token() -> str:
-    token = core.kv_get("capture_token")
-    if not token:
-        token = secrets.token_hex(16)
-        core.kv_set("capture_token", token)
-    return token
-
-
 def _reports(job: str | None = None, limit: int = 20) -> list[dict]:
     where, args = ("WHERE job = ?", [job]) if job else ("", [])
     found = core.rows(f"SELECT * FROM reports {where} ORDER BY ts DESC LIMIT ?", *args, limit)
@@ -182,9 +174,8 @@ def page(name: str, query: dict) -> dict:
                             time.time() - 7 * 86400)}
     if name == "data":
         return {"tables": [{"name": t, "rows": core.one(f"SELECT COUNT(*) AS n FROM {t}")["n"]} for t in EXPORTS],
-                "news": core.rows("SELECT * FROM news ORDER BY published DESC LIMIT 1000"),
-                "events": core.rows("SELECT * FROM events WHERE at > ? ORDER BY at LIMIT 60", time.time() - 86400),
-                "captured": core.kv_get("capture", {}), "token": capture_token()}
+                "news": core.rows("SELECT * FROM news ORDER BY published DESC LIMIT 100"),
+                "events": core.rows("SELECT * FROM events WHERE at > ? ORDER BY at LIMIT 60", time.time() - 86400)}
     if name == "runs":
         return {"runs": core.rows("SELECT * FROM runs ORDER BY started DESC LIMIT 200"), "usage": analyst.usage(),
                 "feeds": engine.feed_health()}
@@ -407,13 +398,6 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < length <= 2_000_000:
                 return self._json({"error": "bad request"}, 400)
             body = json.loads(self.rfile.read(length))
-            if self.path == "/capture":  # the read-only browser script
-                if not secrets.compare_digest(self.headers.get("X-Desk-Token", ""), capture_token()):
-                    return self._json({"error": "forbidden"}, 403)
-                tables = [[[str(c)[:200] for c in row[:30]] for row in t[:300]] for t in body.get("tables", [])[:10]]
-                core.kv_set("capture", {"at": time.time(), "title": str(body.get("title", ""))[:100], "tables": tables})
-                imported = sum(import_holdings(t) for t in tables) if body.get("holdings") else 0
-                return self._json({"ok": True, "imported": imported})
             # a custom header cannot be sent cross-site without permission this server never gives
             if self.path != "/api/action" or self.headers.get("X-Desk") != "1":
                 return self._json({"error": "forbidden"}, 403)

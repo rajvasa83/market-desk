@@ -446,11 +446,6 @@ def parse_universe(total_market: str, equity: str = "", etfs: str = "") -> list[
     return list(out.values())
 
 
-def xts_prices() -> int:
-    from . import xts  # imported here: xts imports this module
-    return xts.prices()
-
-
 def universe() -> int:
     """The Nifty Total Market list (companies and their industry) and the full NSE equity list. Weekly would do."""
     base = "https://nsearchives.nseindia.com/content/"
@@ -684,7 +679,7 @@ def deals() -> int:
 COLLECTORS = {"stock_news": (stock_news, 180), "company_refresh": (company_refresh, 6 * 3600), "market_headlines": (market_headlines, 300), "deals": (deals, 1800), "prices": (prices, 60), "metals": (metals, 15), "filings": (filings, 60), "news": (news, 120),
               "calendar": (calendar, 3 * 3600), "bhavcopy": (bhavcopy, 1800), "history": (history, 6 * 3600),
               "history_backfill": (history_backfill, 24 * 3600), "index_files": (index_files, 1800),
-              "universe": (universe, 24 * 3600), "xts_prices": (xts_prices, 30)}
+              "universe": (universe, 24 * 3600)}
 
 
 def collect(name: str) -> int | None:

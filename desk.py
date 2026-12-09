@@ -5,12 +5,10 @@
   desk.py run <job>          run one Claude job now: morning, hourly, close, gold, review
   desk.py preview <job>      show what that job would be told, without running Claude
   desk.py status             feeds, usage and recent runs
-  desk.py browser-script     write the read-only Marwadi tab script, with this PC's token in it
   desk.py scan [cat]         run the strategy scanner once (all categories, or one: BTST STBT PA TI MA SCALP INTRA BOBD
                              SWING POS) and print the new signals
   desk.py backtest [id|all]  replay the rules over the stored history with costs, print and save the table
   desk.py backtest prune     switch off strategies whose saved backtest has 30+ trades and a negative average after costs
-  desk.py xts-check          log in to Marwadi XTS with the saved keys, fetch the master and one round of quotes
   desk.py backfill           two years of Yahoo daily bars for the watchlist
   desk.py backfill-market    about 260 NSE price files (about 100 MB, 3 minutes) for the market-wide scan
 """
@@ -24,7 +22,7 @@ else:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from desk import analyst, core, engine, scanner, server, service, sources, xts  # noqa: E402
+from desk import analyst, core, engine, scanner, server, service, sources  # noqa: E402
 
 
 def main(argv: list[str]) -> int:
@@ -47,12 +45,6 @@ def main(argv: list[str]) -> int:
         print("usage", analyst.usage())
         for r in core.rows("SELECT * FROM runs ORDER BY id DESC LIMIT 8"):
             print(core.now_ist(r["started"]).strftime("%d %b %H:%M"), r["job"], r["status"], r["note"] or "")
-    elif what == "browser-script":
-        template = (core.ROOT / "browser" / "marwadi-capture.template.js").read_text(encoding="utf-8")
-        target = core.DATA / "marwadi-capture.user.js"
-        target.write_text(template.replace("__TOKEN__", server.capture_token())
-                          .replace("__PORT__", str(core.config()["port"])), encoding="utf-8")
-        print(target)
     elif what == "scan" and (not arg or arg.upper() in scanner.ALL_CATS):
         found = scanner.scan({arg.upper()} if arg else None)
         for s in found:
@@ -68,8 +60,6 @@ def main(argv: list[str]) -> int:
             print(f"{r['strategy']} trades {r['trades']:4} win% {r['win_pct']} avg% {r['avg_pct']} pf {r['pf']} "
                   f"maxdd% {r['max_dd_pct']}  {r['note']}")
         print(len(done), "strategies saved to the backtests table")
-    elif what == "xts-check":
-        print("\n".join(xts.check()))
     elif what == "backfill":
         print("history_backfill", sources.collect("history_backfill"))
     elif what == "backfill-market":

@@ -146,7 +146,7 @@ const views = {
     muted(usageText(d.usage)),
     d.pending ? card(el('a', { href: '#changes' }, d.pending + ' instruction change(s) waiting for your decision')) : null,
     d.feeds.some((f) => f.stale) ? el('div', { class: 'warn' }, 'Stale feeds: ' + d.feeds.filter((f) => f.stale).map((f) => f.name).join(', ')) : muted('All feeds are fresh.'),
-    h2('Prices'), priceCards(d.quotes.slice(0, 14)),
+    h2('Prices'), priceCards(d.quotes.slice(0, 13)),
     h2('Run a job now'), el('div', { class: 'row' }, ['morning', 'hourly', 'close', 'gold', 'review'].map((j) => button(j, { type: 'run_job', job: j }))),
     h2('Latest reports'), d.reports.length ? el('div', { class: 'cols' }, d.reports.map(reportCard)) : empty('No Claude run has finished yet.'),
     h2('Alerts'), alertRows(d.alerts),
@@ -186,11 +186,11 @@ const views = {
     const key = { symbol: (r) => r.symbol, vr: (r) => -(r.vr_adj ?? r.vr ?? -1), turnover: (r) => -(r.turnover_cr ?? -1), change: (r) => -Math.abs(r.change_pct ?? 0) }[volSort];
     const rows = [...d.rows].sort((a, b) => key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0);
     const mark = (r, text) => el('span', { class: r.spike ? (r.change_pct >= 0 ? 'up' : 'down') : null }, text);
-    return [muted('Volume ratio compares with the 20-day average; time-adjusted compares with the usual volume by this time of day. A spike is 2x volume with a 2% move. Buy and sell quantity is the total waiting in the order book, from Marwadi XTS when its keys are saved (see the README).'),
+    return [muted('Volume ratio compares with the 20-day average; time-adjusted compares with the usual volume by this time of day. A spike is 2x volume with a 2% move.'),
       el('div', { class: 'row' }, choose([['symbol', 'Sort: stock'], ['vr', 'Sort: volume ratio'], ['turnover', 'Sort: turnover'], ['change', 'Sort: biggest move']], volSort, (v) => { volSort = v; })),
-      table(['Stock', '>Price', '>Change', '>Volume', '>Avg 20d', '>VR', '>VR time-adj', '>Turnover cr', '>VWAP', '>Delivery %', '>Deliv qty', '>Deliv VR', '>Order book buy / sell', 'OBV', 'Spike'],
+      table(['Stock', '>Price', '>Change', '>Volume', '>Avg 20d', '>VR', '>VR time-adj', '>Turnover cr', '>VWAP', '>Delivery %', '>Deliv qty', '>Deliv VR', 'OBV', 'Spike'],
         rows.map((r) => [stockLink(r.symbol), num(r.price), pct(r.change_pct), num(r.v_today, 0), num(r.va20, 0), mark(r, num(r.vr)), mark(r, num(r.vr_adj)), num(r.turnover_cr), num(r.vwap), num(r.delivery_pct, 1),
-          num(r.deliv_qty, 0), num(r.deliv_vr), r.buy_sell ? el('span', { title: 'as of ' + when(r.buy_sell.asof) }, num(r.buy_sell.buy, 0) + ' / ' + num(r.buy_sell.sell, 0) + (r.buy_sell.ratio === null ? '' : ' (' + num(r.buy_sell.ratio) + 'x)')) : '—', r.obv_up === null ? '—' : r.obv_up ? 'accumulating' : 'weak', r.spike ? el('span', { class: 'tag ' + (r.change_pct >= 0 ? 'up' : 'down') }, 'spike') : '']), 'No volume data yet.')];
+          num(r.deliv_qty, 0), num(r.deliv_vr), r.obv_up === null ? '—' : r.obv_up ? 'accumulating' : 'weak', r.spike ? el('span', { class: 'tag ' + (r.change_pct >= 0 ? 'up' : 'down') }, 'spike') : '']), 'No volume data yet.')];
   },
   sectors: (d) => {
     const s = d.sectors, label = PERIOD_NAMES.find((p) => p[0] === period)[1];
@@ -249,8 +249,8 @@ const views = {
     const about = [
       el('div', { class: 'row' },
         d.industry ? el('a', { href: '#industry/' + encodeURIComponent(d.industry) }, 'Industry: ' + d.industry) : null,
-        d.watched ? null : button('Add to my stocks', { type: 'stock_add', symbol: d.stock.symbol })),
-      d.related ? muted(['GOLD', 'SILVER'].includes(d.stock.symbol) ? 'Live spot price. The chart and scanner signals use COMEX futures: ' : 'Live spot price: '), d.related ? stockLink(d.related) : null,
+        d.watched || d.commodity ? null : button('Add to my stocks', { type: 'stock_add', symbol: d.stock.symbol })),
+      d.related ? muted(['GOLD', 'SILVER'].includes(d.stock.symbol) ? 'Live spot price. The chart and scanner signals use COMEX futures: ' : 'Live spot price: ') : null, d.related ? stockLink(d.related) : null,
       d.watched && !d.commodity ? (() => {
         const qty = el('input', { size: 8, placeholder: 'Shares you hold', value: d.stock.qty || '' }), avg = el('input', { size: 8, placeholder: 'Average buy price', value: d.stock.avg_price || '' });
         return el('div', { class: 'row' }, muted('My holding (stays on this laptop):'), qty, avg, el('button', { onclick: () => post({ type: 'holding_set', symbol: d.stock.symbol, qty: qty.value, avg_price: avg.value }) }, 'Save'));
@@ -313,9 +313,7 @@ const views = {
     h2('Economic calendar'), table(['When', 'Country', 'Event', 'Impact', 'Forecast', 'Previous'], d.events.map((e) => [when(e.at), e.country, e.title, e.impact, e.forecast, e.previous])),
     h2('News'), table(['When', 'Headline', 'Source', 'Stocks'], d.news.map((n) => [when(n.published), link(n.url, n.title), n.source, n.symbols])),
     h2('Fundamentals (switches on the F rules and T18)'), muted('The desk fills in ROE, debt to equity, P/E, OPM, market value and PEG for your stocks from Yahoo by itself. A screener.in export is more complete and replaces those. Paste a screener.in export. It needs an NSE code or company name column; ROE, ROCE, debt to equity, P/E, PEG, OPM, market cap and growth columns are matched by name. Only watchlist stocks are kept.'),
-    (() => { const box = el('textarea', { placeholder: 'Paste the CSV here' }); return [box, el('div', { class: 'row' }, el('button', { onclick: () => post({ type: 'fundamentals_import', csv: box.value }) }, 'Import fundamentals'))]; })(),
-    h2('Captured from the browser'), muted('Token for the browser script: ' + d.token),
-    d.captured.tables ? d.captured.tables.map((t) => table((t[0] || ['']).map(String), t.slice(1, 30))) : empty('Nothing captured yet.')],
+    (() => { const box = el('textarea', { placeholder: 'Paste the CSV here' }); return [box, el('div', { class: 'row' }, el('button', { onclick: () => post({ type: 'fundamentals_import', csv: box.value }) }, 'Import fundamentals'))]; })()],
   runs: (d) => [muted(usageText(d.usage)), table(['When', 'Job', 'Status', '>Seconds', 'Model', '>Tokens', 'Note'], d.runs.map((r) => [when(r.started), r.job,
     el('span', { class: r.status === 'ok' ? 'up' : r.status === 'error' ? 'down' : 'muted' }, r.status), r.finished ? Math.round(r.finished - r.started) : '…', r.model, num(r.tokens, 0), r.note]), 'No runs yet.'),
     h2('Feeds'), table(['Feed', 'Last success', 'State'], d.feeds.map((f) => [f.name, when(f.last_ok), el('span', { class: f.stale ? 'down' : 'up' }, f.stale ? (f.error || 'stale') : 'ok')]))],

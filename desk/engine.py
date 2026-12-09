@@ -303,10 +303,7 @@ def feed_health() -> list[dict]:
     from .sources import COLLECTORS
     seen = {f["name"]: f for f in core.rows("SELECT * FROM feeds")}
     out = []
-    from . import xts
     for name, (_function, every) in COLLECTORS.items():
-        if name == "xts_prices" and not xts.configured():
-            continue  # Marwadi has not given keys yet: not a broken feed
         feed = seen.get(name, {})
         last = feed.get("last_ok")
         stale = not last or time.time() - last > max(every * 4, 600)

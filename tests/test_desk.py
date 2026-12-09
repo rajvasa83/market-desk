@@ -374,7 +374,6 @@ class Dashboard(Base):
     def test_outsiders_are_refused(self):
         self.assertEqual(self.request("/api/home", headers={"Host": "evil.example"})[0], 403)
         self.assertEqual(self.request("/api/action", {"type": "playbook_add", "text": "x"})[0], 403)
-        self.assertEqual(self.request("/capture", {"tables": []}, {"X-Desk-Token": "wrong"})[0], 403)
         self.assertEqual(self.request("/../config.json")[0], 404)
         self.assertEqual(self.request("/export/kv.csv")[0], 404)
 

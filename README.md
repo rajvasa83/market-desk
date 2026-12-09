@@ -41,28 +41,6 @@ Dashboard: **http://127.0.0.1:8790/** (this PC only). The design is in `PLAN.md`
 - **Fundamentals** (Data page): paste a screener.in CSV export to switch on the F rules and T18.
 - Scanner results use no Claude usage. Signals never count as watchlist alerts for the hourly run.
 
-## Optional: read holdings from your Marwadi tab
-1. `.venv\Scripts\python.exe desk.py browser-script` writes `data\marwadi-capture.user.js`.
-2. Install the Tampermonkey extension, create a new script and paste that file's contents.
-3. Open your Marwadi portfolio. The Data page shows what was read.
-
-It only reads. `tests/test_capture.py` runs it in headless Chrome against fixture holdings pages (an HTML table and an ARIA grid) and sends what it reads to the real server. It has not seen Marwadi's own pages, which need your login: if the Data page shows nothing after you open the portfolio, the page markup differs and the script's `tables()` selector is the place to change.
-
-## Optional: Marwadi XTS prices (when Marwadi enables the market-data API)
-1. Double-click `Add Marwadi API keys.cmd` and save the app key, secret key and the https address Marwadi gives you.
-2. `.venv\Scripts\python.exe desk.py xts-check` logs in, loads the instrument master and fetches one round of quotes, and
-   prints each step. Fix whatever it names before restarting the service.
-3. Restart the service. From then on `xts_prices` fetches last price, day change and the touchline every 30 seconds from
-   08:55 to 15:45 on trading days. A Marwadi quote replaces Yahoo's whenever it is newer; Yahoo keeps running as the
-   fallback. The Volume page gains an "Order book buy / sell" column: the total quantity waiting to buy and to sell, which
-   is not the traded volume split.
-4. MCX: add `"xts_mcx": {"GOLD-MCX": "GOLD"}` to `config.json` (our symbol, then the MCX underlying) to quote the nearest
-   unexpired future as its own symbol. It is kept apart from the existing GOLD and SILVER (spot, US dollars an ounce).
-
-With no keys saved nothing here runs and the feed is not listed. Without Marwadi's server to hit, the client is tested
-against a stand-in built from Symphony's published API file (`tests/test_xts.py`); the address, the speed and the futures
-rows of the master file are unchecked until `xts-check` runs on the PC.
-
 ## If something looks wrong
 The Runs page shows each run and feed. The log is `data\desk.log`. Backups are in `data\backups`.
 

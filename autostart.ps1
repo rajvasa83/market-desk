@@ -27,9 +27,9 @@ $wake = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday, Tuesday, Wednesday,
 Register-ScheduledTask -TaskName 'Market Desk Wake' -Action $serve -Trigger $wake -Principal $principal `
     -Settings (New-ScheduledTaskSettingsSet @common -WakeToRun) | Out-Null
 
-# 3) at sign-in: DHI Orbit, the dashboard and the Marwadi page
+# 3) at sign-in: DHI Orbit, and the dashboard
 $open = "Start-Process '$env:USERPROFILE\.local\bin\dhi-orbit.exe' -WindowStyle Hidden; Start-Sleep 20; " +
-        "Start-Process 'http://127.0.0.1:8790/'; Start-Process 'https://connect.marwadionline.com/portfolio'"
+        "Start-Process 'http://127.0.0.1:8790/'"
 $session = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -Command `"$open`""
 Register-ScheduledTask -TaskName 'Market Desk Sign-in' -Action $session -Trigger $logon -Principal $principal `
     -Settings (New-ScheduledTaskSettingsSet @common) | Out-Null
