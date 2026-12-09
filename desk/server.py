@@ -133,7 +133,8 @@ def page(name: str, query: dict) -> dict:
         return {"quotes": _quotes(), "feeds": engine.feed_health(), "usage": analyst.usage(),
                 "alerts": core.rows("SELECT * FROM alerts ORDER BY COALESCE(published, ts) DESC LIMIT 100"),
                 "reports": [r for job in ("morning", "hourly", "close", "gold", "review") for r in _reports(job, 1)],
-                "pending": core.one("SELECT COUNT(*) AS n FROM changes WHERE status='pending'")["n"]}
+                "pending": core.one("SELECT COUNT(*) AS n FROM changes WHERE status='pending'")["n"],
+                "health": core.kv_get("selfcheck", {})}
     if name == "strategy":
         return {"playbook": core.rows("SELECT * FROM playbook ORDER BY active DESC, ts DESC LIMIT 200")}
     if name in ("stocks", "files"):
@@ -153,7 +154,7 @@ def page(name: str, query: dict) -> dict:
         return {"quotes": _quotes(), "plans": core.rows("SELECT * FROM plans WHERE status='active'"),
                 "alerts": core.rows("SELECT * FROM alerts ORDER BY COALESCE(published, ts) DESC LIMIT 100"), "signals": _signals(limit=20)}
     if name == "predictions":
-        return {"predictions": core.rows("SELECT * FROM predictions ORDER BY (status!='open'), due DESC LIMIT 300"),
+        return {"predictions": core.rows("SELECT * FROM predictions ORDER BY ts DESC LIMIT 500"),
                 "stats": engine.prediction_stats()}
     if name == "lessons":
         return {"lessons": core.rows("SELECT * FROM lessons ORDER BY ts DESC LIMIT 200")}

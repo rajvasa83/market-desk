@@ -145,6 +145,7 @@ const views = {
   home: (d) => [
     muted(usageText(d.usage)),
     d.pending ? card(el('a', { href: '#changes' }, d.pending + ' instruction change(s) waiting for your decision')) : null,
+    d.health && d.health.issues && d.health.issues.length ? card(el('b', {}, 'Desk self-check found ' + d.health.issues.length + ' thing(s)'), d.health.issues.map((i) => el('div', { class: 'warn' }, i)), muted('Checked ' + when(d.health.at) + '. It only looks; nothing is changed or installed for you.')) : null,
     d.feeds.some((f) => f.stale) ? el('div', { class: 'warn' }, 'Stale feeds: ' + d.feeds.filter((f) => f.stale).map((f) => f.name).join(', ')) : muted('All feeds are fresh.'),
     h2('Prices'), priceCards(d.quotes.slice(0, 13)),
     h2('Run a job now'), el('div', { class: 'row' }, ['morning', 'hourly', 'close', 'gold', 'review'].map((j) => button(j, { type: 'run_job', job: j }))),

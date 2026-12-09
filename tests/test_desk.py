@@ -5,6 +5,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta
@@ -230,6 +231,23 @@ class YahooFundamentals(Base):
 
 RSS = """<?xml version="1.0"?><rss><channel>{}</channel></rss>"""
 ITEM = "<item><title>{c}</title><description>{d}</description><link>https://x.example/{c}</link><pubDate>{p}</pubDate></item>"
+
+
+class SelfCheck(Base):
+    def test_a_stale_feed_is_reported_and_stored_for_home(self):
+        from desk import selfcheck
+        with mock.patch.object(engine, "feed_health", return_value=[{"name": "prices", "stale": True, "error": "boom"}]), \
+                mock.patch.object(selfcheck, "pages_slow_or_failing", return_value=["page news fails: URLError"]):
+            self.assertEqual(selfcheck.run(), 2)
+        saved = core.kv_get("selfcheck")
+        self.assertIn("feed prices is stale: boom", saved["issues"])
+        self.assertTrue(core.one("SELECT 1 AS x FROM alerts WHERE kind='desk health'"))
+
+    def test_nothing_wrong_stores_an_empty_list(self):
+        from desk import selfcheck
+        with mock.patch.object(engine, "feed_health", return_value=[]), mock.patch.object(selfcheck, "pages_slow_or_failing", return_value=[]):
+            self.assertEqual(selfcheck.run(), 0)
+        self.assertEqual(core.kv_get("selfcheck")["issues"], [])
 
 
 class PublishDates(Base):

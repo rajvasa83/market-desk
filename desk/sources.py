@@ -22,10 +22,22 @@ NSE_FEEDS = {
     "corporate action": "Corporate_action", "insider trade": "InsiderTrading",
 }
 NEWS_FEEDS = {
+    "CNBC-TV18": "https://www.cnbctv18.com/commonfeeds/v1/cne/rss/market.xml",
+    "Bloomberg Markets": "https://feeds.bloomberg.com/markets/news.rss",
+    "Bloomberg Politics": "https://feeds.bloomberg.com/politics/news.rss",
+    "Reuters (via Google News)": "https://news.google.com/rss/search?q=site:reuters.com+India+OR+markets+OR+oil+OR+gold+when:1d&hl=en-IN&gl=IN&ceid=IN:en",
     "Zerodha Pulse": "https://pulse.zerodha.com/feed.xml",
     "Livemint": "https://www.livemint.com/rss/markets",
     "ET Markets": "https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms",
-    "Moneycontrol": "https://www.moneycontrol.com/rss/latestnews.xml",
+    "ET Top Stories": "https://economictimes.indiatimes.com/rssfeedstopstories.cms",
+    "Hindu BusinessLine": "https://www.thehindubusinessline.com/markets/feeder/default.rss",
+    "NDTV Profit": "https://feeds.feedburner.com/ndtvprofit-latest",
+    "Investing.com": "https://www.investing.com/rss/news.rss",
+    "FXStreet": "https://www.fxstreet.com/rss/news",
+    "BBC Business": "https://feeds.bbci.co.uk/news/business/rss.xml",
+    "RBI press releases": "https://www.rbi.org.in/pressreleases_rss.xml",
+    "SEBI": "https://www.sebi.gov.in/sebirss.xml",
+    "OilPrice": "https://oilprice.com/rss/main",
 }
 GOLD_WORDS = re.compile(r"\b(gold|silver|bullion|comex|mcx)\b", re.I)
 
@@ -676,10 +688,15 @@ def deals() -> int:
     return added
 
 
-COLLECTORS = {"stock_news": (stock_news, 180), "company_refresh": (company_refresh, 6 * 3600), "market_headlines": (market_headlines, 300), "deals": (deals, 1800), "prices": (prices, 60), "metals": (metals, 15), "filings": (filings, 60), "news": (news, 120),
+def selfcheck() -> int:
+    from . import selfcheck as check  # imported here: it imports engine, which imports this module
+    return check.run()
+
+
+COLLECTORS = {"stock_news": (stock_news, 180), "company_refresh": (company_refresh, 6 * 3600), "market_headlines": (market_headlines, 300), "deals": (deals, 1800), "prices": (prices, 60), "metals": (metals, 15), "filings": (filings, 60), "news": (news, 60),
               "calendar": (calendar, 3 * 3600), "bhavcopy": (bhavcopy, 1800), "history": (history, 6 * 3600),
               "history_backfill": (history_backfill, 24 * 3600), "index_files": (index_files, 1800),
-              "universe": (universe, 24 * 3600)}
+              "universe": (universe, 24 * 3600), "selfcheck": (selfcheck, 6 * 3600)}
 
 
 def collect(name: str) -> int | None:
