@@ -18,8 +18,9 @@ into `main`. This file lists what is still open and what was done in the same se
 4. **A screener.in fundamentals CSV** (Data page, "Fundamentals import"). Without it the 11 strategies that need
    fundamentals, T18 and F01 to F10, can never fire.
 5. **Affle in the AI theme.** Its own company summary does not mention AI. Keep or drop it in `config.json` "themes".
-6. **The fork `Dv04/market-desk`.** It was only needed because Dv04 has no push access to `rajvasa83/market-desk`. PR #1 is
-   merged, so the fork can be deleted, or kept if more PRs will come from it. PR #2 (this one) also comes from the fork.
+6. **The fork `Dv04/market-desk` is no longer needed.** PRs #1 and #2 came from it because Dv04 then had no push access.
+   Dv04 now has write access to `rajvasa83/market-desk`, and from 9 Dec 2026 changes go straight to `main` with no PR. The
+   fork is kept for now; delete it whenever you like.
 
 ### Waiting on Marwadi
 7. **XTS keys.** When Marwadi enables the market-data API: save the keys with `Add Marwadi API keys.cmd`, run
