@@ -467,7 +467,10 @@ class Server(ThreadingHTTPServer):
 
 
 def public_host() -> str:
-    return str(core.config().get("public_host", "")).strip().lower()
+    """The public address, from data/public_host.txt (kept out of git) or config.json."""
+    saved = core.DATA / "public_host.txt"
+    text = saved.read_text(encoding="utf-8") if saved.exists() else core.config().get("public_host", "")
+    return str(text).strip().lower()
 
 
 def make_server(port: int) -> Server:
