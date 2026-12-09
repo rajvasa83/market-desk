@@ -19,7 +19,7 @@ _everyone: list[float] = []
 
 
 def _normal(password: str) -> bytes:
-    return "".join(c for c in password.lower() if c.isalnum()).encode()
+    return "".join(c for c in password.lower() if c not in " -").encode()  # case, spaces and dashes do not matter; symbols do
 
 
 def _hash(password: str, salt: bytes) -> str:

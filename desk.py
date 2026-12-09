@@ -1,7 +1,7 @@
 """Market Desk command line.
 
   desk.py serve              start the service and dashboard (does nothing if already running)
-  desk.py set-password [pw]  set the password phones use on the public address (made for you and shown once if none given)
+  desk.py set-password [pw] [--allow-weak]  set the password phones use on the public address (made for you and shown once if none given)
   desk.py collect [name]     fetch data once (all feeds, or one)
   desk.py run <job>          run one Claude job now: morning, hourly, close, gold, review
   desk.py preview <job>      show what that job would be told, without running Claude
@@ -33,7 +33,7 @@ def main(argv: list[str]) -> int:
     elif what == "set-password":
         from desk import auth
         password = arg or auth.new_password()
-        problem = auth.weak(password) if arg else ""
+        problem = auth.weak(password) if arg and "--allow-weak" not in sys.argv else ""
         if problem:
             print(problem)
         else:
