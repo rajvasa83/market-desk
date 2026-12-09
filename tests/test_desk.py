@@ -150,6 +150,12 @@ class Company(Base):
         core.insert("universe", symbol="KEI", name="KEI Industries Ltd.", industry="Capital Goods", series="EQ", tm=1,
                     updated=time.time())
 
+    def test_a_short_name_does_not_match_unrelated_headlines(self):
+        stock = {"symbol": "BSE", "name": "BSE Ltd.", "match": core.match_terms("BSE Ltd.")}
+        self.assertEqual(sources.match_text("BSE Sensex ends 600 points higher", [stock]), [])
+        self.assertEqual(sources.match_text("BSE share price jumps after results", [stock]), ["BSE"])
+        self.assertEqual(sources.match_text("BSE Ltd. gets approval", [stock]), ["BSE"])
+
     def test_symbol_or_name_resolves_and_the_name_is_filled_in(self):
         for typed in (("kei", ""), ("", "KEI Industries"), ("kei ind", "")):
             self.assertEqual(company.resolve(*typed), ("KEI", ""), typed)
@@ -160,8 +166,15 @@ class Company(Base):
         finally:
             company.start = original
         added = next(s for s in core.watch_symbols() if s["symbol"] == "KEI")
-        self.assertEqual((added["name"], added["match"]), ("KEI Industries Ltd.", ["KEI Industries"]))
+        self.assertEqual((added["name"], added["match"]), ("KEI Industries Ltd.", ["KEI Industries", "KEI Industries Ltd."]))
         self.assertEqual(sources.match_text("KEI Industries wins cable order", [added]), ["KEI"])
+
+
+class SharedIndex(Base):
+    def test_banknifty_and_nifty_bank_share_one_yahoo_symbol_and_both_update(self):
+        self.assertEqual(sources.yahoo_map()["^NSEBANK"], "BANKNIFTY")
+        sources.save_quote("BANKNIFTY", 64000, 0.5, time.time(), "t")
+        self.assertEqual({q["symbol"] for q in core.rows("SELECT symbol FROM quotes")}, {"BANKNIFTY", "Nifty Bank"})
 
 
 class Sudden(Base):
@@ -202,6 +215,55 @@ class Sudden(Base):
         engine.record_tick("GONE", 100, 9.0, now - 3000)
         live = engine.live_movers(now=now)
         self.assertEqual(([m["symbol"] for m in live["gainers"]], [m["symbol"] for m in live["losers"]]), (["UP"], ["DOWN"]))
+
+
+class YahooFundamentals(Base):
+    def test_fills_gaps_but_never_replaces_a_screener_import(self):
+        from desk import scanner
+        self.assertTrue(scanner.store_yahoo_fundamentals("JASH", {"roe": 15.0, "de": 0.1, "peg": None}))
+        self.assertEqual(scanner.fundamentals()["JASH"], {"roe": 15.0, "de": 0.1, "_src": "yahoo"})
+        self.assertTrue(scanner.store_yahoo_fundamentals("JASH", {"roe": 16.0}))   # Yahoo's own row is refreshed
+        core.run("INSERT OR REPLACE INTO fundamentals (symbol, data, updated) VALUES (?,?,?)", "AZAD", '{"roe": 20}', 1)
+        self.assertFalse(scanner.store_yahoo_fundamentals("AZAD", {"roe": 5.0}))
+        self.assertEqual(scanner.fundamentals()["AZAD"], {"roe": 20})
+
+
+RSS = """<?xml version="1.0"?><rss><channel>{}</channel></rss>"""
+ITEM = "<item><title>{c}</title><description>{d}</description><link>https://x.example/{c}</link><pubDate>{p}</pubDate></item>"
+
+
+class PublishDates(Base):
+    def feed(self, stamp):
+        return RSS.format("".join(ITEM.format(c=f"Co {i} Limited", d=f"SERIES:EQ |PURPOSE:DIVIDEND {i}", p=stamp)
+                                  for i in range(5))).encode()
+
+    def test_a_restamped_feed_does_not_make_old_announcements_new(self):
+        first = sources.parse_filings(self.feed("09-Dec-2026 10:12:00"), "corporate action", [])
+        again = sources.parse_filings(self.feed("09-Dec-2026 10:30:00"), "corporate action", [])
+        self.assertEqual([f["id"] for f in first], [f["id"] for f in again])
+
+    def test_real_publish_times_still_make_distinct_filings(self):
+        one = ITEM.format(c="A Limited", d="x", p="09-Dec-2026 10:00:00") + ITEM.format(c="A Limited", d="x", p="09-Dec-2026 11:00:00")
+        found = sources.parse_filings(RSS.format(one).encode(), "results", [])
+        self.assertEqual(len({f["id"] for f in found}), 2)
+
+    def test_claude_dates_become_times_and_junk_is_ignored(self):
+        self.assertIsNotNone(analyst._published("2026-12-09T10:15+05:30"))
+        self.assertIsNotNone(analyst._published("2026-12-09"))
+        self.assertIsNone(analyst._published("yesterday"))
+        self.assertIsNone(analyst._published(""))
+
+    def test_lessons_reach_the_next_run(self):
+        core.insert("lessons", ts=time.time(), area="gold", text="Keep gold updates short when nothing moved.")
+        self.assertIn("Keep gold updates short", analyst.context("gold"))
+        self.assertNotIn("Keep gold updates short", analyst.context("hourly"))
+
+    def test_news_page_is_sorted_by_publication_time(self):
+        now = time.time()
+        for n, age in enumerate((5000, 100, 3000)):
+            core.insert("news", id=str(n), title=f"t{n}", url="https://a.example", source="s", symbols="JASH", gold=0,
+                        published=now - age, fetched=now)   # found in the order 0, 1, 2
+        self.assertEqual([r["title"] for r in server.page("news", {})["mine"]], ["t1", "t2", "t0"])
 
 
 class Analyst(Base):

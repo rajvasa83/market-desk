@@ -84,6 +84,11 @@ def db() -> sqlite3.Connection:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA)
+        for statement in ("ALTER TABLE findings ADD COLUMN published REAL", "ALTER TABLE alerts ADD COLUMN published REAL"):
+            try:
+                conn.execute(statement)
+            except sqlite3.OperationalError:
+                pass  # already there
         _local.conn, _local.path = conn, path
     return conn
 
@@ -139,6 +144,21 @@ def short_name(name: str) -> str:
     return re.sub(r"\s+(ltd\.?|limited)\s*$", "", name, flags=re.I)
 
 
+def match_terms(name: str) -> list[str]:
+    """How headlines name a company. A short abbreviation on its own ('BSE', 'ITC') also appears in unrelated headlines
+    ('BSE Sensex'), so then only the full name or 'X share(s)' counts."""
+    short = short_name(name)
+    if len(short.split()) >= 2 or len(short) >= 7:
+        return [short, name] if short != name else [name]
+    return list(dict.fromkeys([name, f"{short} share", f"{short} shares", f"{short} stock", f"{short} share price"]))
+
+
+def commodities() -> list[dict]:
+    """Commodities the scanner and charts cover, shaped like watchlist entries (daily bars from Yahoo futures)."""
+    return [{"symbol": c["symbol"], "name": c["name"], "nse": "", "yahoo": c["yahoo"], "match": [], "commodity": True}
+            for c in config().get("commodities", [])]
+
+
 def watch_symbols() -> list[dict]:
     """The configured watchlist plus stocks added from the dashboard (holdings imports included)."""
     listed = list(config()["stocks"])
@@ -147,7 +167,7 @@ def watch_symbols() -> list[dict]:
                     "LEFT JOIN universe u ON u.symbol = s.symbol"):
         if row["symbol"] not in known:
             listed.append({"symbol": row["symbol"], "name": row["name"] or row["symbol"], "nse": row["symbol"],
-                           "yahoo": row["symbol"] + ".NS", "match": [short_name(row["name"])] if row["name"] else []})
+                           "yahoo": row["symbol"] + ".NS", "match": match_terms(row["name"]) if row["name"] else []})
     return listed
 
 

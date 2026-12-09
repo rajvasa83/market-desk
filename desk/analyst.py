@@ -4,7 +4,7 @@ import os
 import subprocess
 import threading
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from . import core, engine, scanner
@@ -31,7 +31,8 @@ MARKET_SCHEMA = _obj({
     "headline": S, "market_closed": {"type": "boolean"}, "alert": S, "alert_url": S,
     "summary": _arr({"h": S, "t": S, "source": S, "url": S}, ["h", "t"]),
     "findings": _arr({"symbol": S, "kind": {"type": "string", "enum": ["finding", "result", "company_note"]},
-                      "headline": S, "detail": S, "source": S, "url": S}, ["symbol", "kind", "headline", "source", "url"]),
+                      "headline": S, "detail": S, "source": S, "url": S, "published": S},
+                     ["symbol", "kind", "headline", "source", "url", "published"]),
     "predictions": _arr({"symbol": S, "op": {"type": "string", "enum": ["above", "below"]}, "level": N, "due": S,
                          "confidence": N, "reason": S}, ["symbol", "op", "level", "due", "confidence", "reason"]),
     "plans": _arr({"symbol": S, "direction": {"type": "string", "enum": ["long", "short"]}, "entry": N, "stop": N,
@@ -55,6 +56,17 @@ def _stamp(ts: float) -> str:
     return core.now_ist(ts).strftime("%d %b %H:%M")
 
 
+def _published(text) -> float | None:
+    """The source's own date (ISO 8601) as a time, or None when Claude gave none or nonsense."""
+    try:
+        stamp = datetime.fromisoformat(str(text).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=core.IST)
+    return min(stamp.timestamp(), time.time())
+
+
 def _last_ok(job: str) -> float:
     found = core.one("SELECT MAX(started) AS t FROM runs WHERE job = ? AND status = 'ok'", job)
     return found["t"] or time.time() - 24 * 3600
@@ -74,7 +86,7 @@ def _prices(symbols: list[str]) -> list[str]:
 def _filings(since: float, limit: int = 40) -> list[str]:
     found = core.rows("SELECT * FROM filings WHERE symbol != '' AND published > ? ORDER BY published DESC LIMIT ?",
                       since, limit)
-    return [f"{_stamp(f['published'])} {f['symbol']} [{f['category']}] {f['title'][:300]} {f['url']}" for f in found]
+    return [f"{_stamp(f['published'])} {f['symbol']} [{f['category']}] {f['title'][:200]}" for f in found]
 
 
 def _news(since: float, gold: bool = False, limit: int = 30) -> list[str]:
@@ -82,7 +94,7 @@ def _news(since: float, gold: bool = False, limit: int = 30) -> list[str]:
     found = core.rows(f"SELECT * FROM news WHERE {where} AND published > ? ORDER BY (symbols != '') DESC, "
                       "published DESC LIMIT ?", since, limit)
     return [f"{_stamp(n['published'])} {'[' + n['symbols'] + '] ' if n['symbols'] else ''}{n['title']} "
-            f"({n['source']}) {n['url']}" for n in found]
+            f"({n['source']})" for n in found]
 
 
 def _events(hours: float) -> list[str]:
@@ -135,6 +147,9 @@ def context(job: str) -> str:
         parts.append(_section("Strategy scanner signals today (screens, not advice)", [
             f"{s['symbol']} {s['strategy']} {names[s['strategy']]['name'] if s['strategy'] in names else ''} "
             f"{s['side']} at {s['price']:g}" for s in found]))
+    lessons = core.rows("SELECT text FROM lessons WHERE area IN (?, 'usage') ORDER BY id DESC LIMIT 3", job)
+    if lessons:
+        parts.append(_section("Lessons from your earlier reviews (apply them)", [l["text"][:240] for l in lessons]))
     if job != "gold":
         parts.append(_section("Open predictions", [f"{p['symbol']} {p['op']} {p['level']:g} by {p['due']}" for p in
                               core.rows("SELECT * FROM predictions WHERE status='open' ORDER BY due LIMIT 20")]))
@@ -224,7 +239,7 @@ def command(job: str) -> list[str]:
     cfg = core.config()["claude"]
     settings = cfg["jobs"][job]
     review = job == "review"
-    tools = "" if review else "WebSearch,WebFetch"
+    tools = "" if review else settings.get("tools", "WebSearch,WebFetch")
     cmd = [str(Path(os.path.expanduser(cfg["path"]))), "-p",
            "--model", settings["model"], "--effort", settings["effort"],
            "--tools", tools, "--restricted", "--setting-sources", "", "--strict-mcp-config",
@@ -330,7 +345,7 @@ def store_market(job: str, run_id: int, out: dict) -> str:
             continue
         core.insert("findings", ts=now, run_id=run_id, symbol=f["symbol"].upper()[:20], kind=f["kind"],
                     headline=f["headline"][:300], detail=f.get("detail", "")[:2000], source=f["source"][:100],
-                    url=f["url"])
+                    url=f["url"], published=_published(f.get("published")))
     for p in out.get("predictions", [])[:6]:
         p = {**p, "symbol": p["symbol"].upper()}
         problem = valid_prediction(p)

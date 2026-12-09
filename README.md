@@ -65,3 +65,11 @@ rows of the master file are unchecked until `xts-check` runs on the PC.
 
 ## If something looks wrong
 The Runs page shows each run and feed. The log is `data\desk.log`. Backups are in `data\backups`.
+
+## Commodities, news dates, briefing (Dec 2026)
+- **Commodities**: GOLD/SILVER spot live every 15 s (gold-api.com). WTI, NATGAS, COPPER, PLATINUM, BRENT via Yahoo futures (~10 min late). Daily-bar scan of 7 commodities every 30 min round the clock (`config.json` -> `commodities`); sudden-move alerts per `commodity_sudden_percent`. Open `#/stock/WTI` etc. for chart, signals, news.
+- **News**: every list sorts by publication time; articles older than 7 days are dropped; no per-feed caps. Per company: Google + Bing + Yahoo, every 3 min. Claude findings carry the source's own date (`findings.published`).
+- **Filings page**: corporate actions show the record date (NSE stamps the feed refresh time, not the announcement time).
+- **Briefing**: `prompts/morning.md` produces the Global cues / GIFT Nifty / Flows / Domestic / Data / Results / Drivers / Scale / Takeaway format.
+- **Run cost**: gold/hourly runs use WebSearch only; close runs on Sonnet; the last 3 lessons for a job are fed into its next run.
+- **Holdings**: on a watched stock's page, enter shares and average price (stays local).

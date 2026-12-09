@@ -1,5 +1,6 @@
 """Free data collectors. Each returns the number of new or updated rows; collect() records feed health."""
 import csv
+import functools
 import hashlib
 import http.client
 import io
@@ -94,12 +95,17 @@ def match_text(text: str, stocks: list[dict]) -> list[str]:
 
 def parse_filings(raw: bytes, category: str, stocks: list[dict]) -> list[dict]:
     out = []
-    for item in rss_items(raw):
+    items = rss_items(raw)
+    # NSE stamps some feeds (corporate actions) with its own refresh time on every item: that is not a publishing time,
+    # and it must not make the same announcement look new each refresh.
+    restamped = len(items) > 3 and len({i.get("pubDate", "") for i in items}) <= 2
+    for item in items:
         company = _clean(item.get("title"), 200)
         company = re.sub(r"\s*-\s*Ex-Date.*$", "", company)
         title = _clean(item.get("description"), 700)
         published = item.get("pubDate", "")
-        out.append({"id": _id(category, company, title, published), "symbol": match_company(company, stocks),
+        out.append({"id": _id(category, company, title, "" if restamped else published),
+                    "symbol": match_company(company, stocks),
                     "company": company, "category": category, "title": title, "url": _web(item.get("link")),
                     "published": when(published)})
     return out
@@ -124,6 +130,13 @@ def filings() -> int:
     return added
 
 
+MAX_AGE = 7 * 86400
+
+
+def _recent(published: float) -> bool:
+    return published > time.time() - MAX_AGE
+
+
 def news() -> int:
     stocks = core.watch_symbols()
     added, errors = 0, []
@@ -138,6 +151,8 @@ def news() -> int:
             if not title:
                 continue
             text = title + " " + re.sub(r"<[^>]+>", " ", item.get("description", ""))[:600]
+            if not _recent(when(item.get("pubDate", ""))):
+                continue
             added += core.run(
                 "INSERT OR IGNORE INTO news (id, title, url, source, symbols, gold, published, fetched) "
                 "VALUES (?,?,?,?,?,?,?,?)", _id(_norm(title)), title, _web(item.get("link")), source,
@@ -166,7 +181,24 @@ def calendar() -> int:
     return added
 
 
+@functools.lru_cache(maxsize=1)
+def _aliases() -> dict[str, list[str]]:
+    """A market that is also a sector index (BANKNIFTY and Nifty Bank share ^NSEBANK) is saved under both names."""
+    config = core.config()
+    markets = {m["yahoo"]: m["symbol"] for m in config["markets"] if m.get("yahoo")}
+    out: dict[str, list[str]] = {}
+    for name, yahoo in config.get("sector_live", {}).items():
+        if yahoo in markets:
+            out.setdefault(markets[yahoo], []).append(name)
+    return out
+
+
 def save_quote(symbol: str, price: float, change_pct: float | None, asof: float, source: str) -> None:
+    for name in [symbol, *_aliases().get(symbol, [])]:
+        _save_one(name, price, change_pct, asof, source)
+
+
+def _save_one(symbol: str, price: float, change_pct: float | None, asof: float, source: str) -> None:
     core.run(
         "INSERT INTO quotes (symbol, price, change_pct, asof, source) VALUES (?,?,?,?,?) ON CONFLICT(symbol) DO UPDATE "
         "SET price=excluded.price, change_pct=COALESCE(excluded.change_pct, quotes.change_pct), asof=excluded.asof, "
@@ -176,7 +208,8 @@ def save_quote(symbol: str, price: float, change_pct: float | None, asof: float,
 def yahoo_map() -> dict[str, str]:
     entries = core.watch_symbols() + core.config()["markets"]
     found = {e["yahoo"]: e["symbol"] for e in entries if e.get("yahoo")}
-    found.update({yahoo: name for name, yahoo in core.config().get("sector_live", {}).items()})  # live sector indices
+    for name, yahoo in core.config().get("sector_live", {}).items():  # live sector indices
+        found.setdefault(yahoo, name)
     return found
 
 
@@ -318,6 +351,7 @@ def history() -> int:
     import yfinance as yf
     entries = [e for e in core.config()["markets"] if e.get("yahoo")]
     entries += [s for s in core.watch_symbols() if s.get("yahoo", "").endswith(".BO")]
+    entries += core.commodities()
     mapping = {e["yahoo"]: e["symbol"] for e in entries}
     data = yf.download(list(mapping), period="6mo", interval="1d", group_by="ticker", progress=False,
                        auto_adjust=False)
@@ -461,7 +495,7 @@ def store_history(data, mapping: dict[str, str], today: str) -> int:
 def history_backfill(stocks: list[dict] | None = None) -> int:
     """Two years of Yahoo daily bars for the watchlist: the 200-day average and 52-week levels need them."""
     import yfinance as yf
-    mapping = {s["yahoo"]: s["symbol"] for s in stocks or core.watch_symbols() if s.get("yahoo")}
+    mapping = {s["yahoo"]: s["symbol"] for s in stocks or core.watch_symbols() + core.commodities() if s.get("yahoo")}
     if not mapping:
         return 0
     data = yf.download(list(mapping), period="2y", interval="1d", group_by="ticker", progress=False,
@@ -479,12 +513,17 @@ def bhav_deep() -> int:
 JUNK = re.compile(r"share price (today|live)|stock price live|latest stock news|^what is ", re.I)
 
 
-def news_for(stock: dict) -> list[dict]:
-    """The last week's headlines that actually name this company."""
-    names = [m for m in dict.fromkeys([stock["name"], *stock.get("match", [])]) if m and "(" not in m]
-    if not names:
-        return []
-    query = " OR ".join(f'"{n}"' for n in names) + " when:7d"
+def _article(title: str, url: str, source: str, published: float) -> dict:
+    return {"id": _id(_norm(title)), "title": title, "url": _web(url), "source": source,
+            "published": min(published, time.time())}
+
+
+def _names(stock: dict) -> list[str]:
+    return [m for m in dict.fromkeys([stock["name"], *stock.get("match", [])]) if m and "(" not in m]
+
+
+def _google_news(stock: dict) -> list[dict]:
+    query = " OR ".join(f'"{n}"' for n in _names(stock)) + " when:3d"
     url = "https://news.google.com/rss/search?" + urllib.parse.urlencode(
         {"q": query, "hl": "en-IN", "gl": "IN", "ceid": "IN:en"})
     out = []
@@ -492,9 +531,63 @@ def news_for(stock: dict) -> list[dict]:
         publisher = _clean(item.get("source"), 60) or "Google News"
         title = _clean(item.get("title"), 300).removesuffix(f" - {publisher}")
         if title and not JUNK.search(title) and match_text(title, [stock]):
-            out.append({"id": _id(_norm(title)), "title": title, "url": _web(item.get("link")), "source": publisher,
-                        "published": min(when(item.get("pubDate", "")), time.time())})
-    return sorted(out, key=lambda n: -n["published"])
+            out.append(_article(title, item.get("link"), publisher, when(item.get("pubDate", ""))))
+    return out
+
+
+def _bing_news(stock: dict) -> list[dict]:
+    query = " OR ".join(f'"{n}"' for n in _names(stock))
+    url = "https://www.bing.com/news/search?" + urllib.parse.urlencode(
+        {"q": query, "format": "rss", "qft": 'sortbydate="1"', "setlang": "en-IN", "cc": "IN"})
+    out = []
+    for item in rss_items(fetch(url)):
+        link = item.get("link") or ""
+        real = urllib.parse.parse_qs(urllib.parse.urlparse(link).query).get("url", [link])[0]
+        publisher = _clean(item.get("source"), 60) or re.sub(r"^https?://(www\.)?([^/]+).*$", r"\2", real)
+        title = _clean(item.get("title"), 300)
+        if title and not JUNK.search(title) and match_text(title, [stock]):
+            out.append(_article(title, real, publisher, when(item.get("pubDate", ""))))
+    return out
+
+
+def _yahoo_news(stock: dict) -> list[dict]:
+    import yfinance as yf
+    if not stock.get("yahoo"):
+        return []
+    out = []
+    for entry in yf.Ticker(stock["yahoo"]).news or []:
+        content = entry.get("content") or entry
+        title = _clean(content.get("title"), 300)
+        link = ((content.get("canonicalUrl") or content.get("clickThroughUrl") or {}).get("url")
+                or content.get("link"))
+        stamp = content.get("pubDate") or content.get("providerPublishTime")
+        try:
+            published = float(stamp) if isinstance(stamp, (int, float)) else datetime.fromisoformat(
+                str(stamp).replace("Z", "+00:00")).timestamp()
+        except (TypeError, ValueError):
+            continue
+        publisher = _clean((content.get("provider") or {}).get("displayName") or content.get("publisher"), 60)
+        if title and link:
+            out.append(_article(title, link, publisher or "Yahoo Finance", published))
+    return out
+
+
+def news_for(stock: dict) -> list[dict]:
+    """Every fresh headline about this company from three free sources, newest first. A source that fails is skipped;
+    only when all three fail is it an error."""
+    found, failed = {}, 0
+    for name, source in (("google", _google_news), ("bing", _bing_news), ("yahoo", _yahoo_news)):
+        time.sleep(0.5)  # three searches per company: be gentle, Google answers 429 to bursts
+        try:
+            for article in source(stock):
+                if _recent(article["published"]):
+                    found.setdefault(article["id"], article)
+        except Exception as error:
+            failed += 1
+            core.log(f"news {stock['symbol']} {name}: {type(error).__name__}: {error}")
+    if failed == 3:
+        raise OSError("no news source answered")
+    return sorted(found.values(), key=lambda n: -n["published"])
 
 
 def store_news(items: list[dict], symbol: str) -> int:
@@ -512,13 +605,14 @@ def stock_news() -> int:
             added += store_news(news_for(stock), stock["symbol"])
         except (OSError, http.client.HTTPException, ET.ParseError) as error:
             errors.append(f"{stock['symbol']}: {error}")
-        time.sleep(1)
+        time.sleep(1.5)
     if errors and len(errors) >= len(stocks) // 2:
         raise OSError("; ".join(errors)[:300])
     return added
 
 
-HEADLINE_SEARCHES = ["Sensex Nifty", "RBI", "Fed rate decision", "crude oil Brent", "gold price", "SEBI",
+HEADLINE_SEARCHES = ["Sensex Nifty", "RBI", "Fed rate decision", "crude oil Brent", "gold price", "SEBI", "silver price",
+                     "natural gas price", "copper price", "platinum price", "WTI crude",
                      "India stocks crash OR surge OR plunge OR rally"]
 
 
@@ -533,10 +627,10 @@ def market_headlines() -> int:
         except (OSError, http.client.HTTPException, ET.ParseError):
             errors += 1
             continue
-        for item in items[:15]:
+        for item in items:
             publisher = _clean(item.get("source"), 60) or "Google News"
             title = _clean(item.get("title"), 300).removesuffix(f" - {publisher}")
-            if title and not JUNK.search(title):
+            if title and not JUNK.search(title) and _recent(when(item.get("pubDate", ""))):
                 added += core.run(
                     "INSERT OR IGNORE INTO news (id, title, url, source, symbols, gold, published, fetched) "
                     "VALUES (?,?,?,?,?,0,?,?)", _id(_norm(title)), title, _web(item.get("link")), publisher,
@@ -546,6 +640,11 @@ def market_headlines() -> int:
     if errors == len(HEADLINE_SEARCHES):
         raise OSError("Google News unreachable")
     return added
+
+
+def company_refresh() -> int:
+    from . import company  # imported here: company imports this module
+    return company.refresh_all()
 
 
 def parse_deals(raw: str, category: str, stocks: list[dict]) -> list[dict]:
@@ -582,7 +681,7 @@ def deals() -> int:
     return added
 
 
-COLLECTORS = {"stock_news": (stock_news, 300), "market_headlines": (market_headlines, 300), "deals": (deals, 1800), "prices": (prices, 60), "metals": (metals, 60), "filings": (filings, 60), "news": (news, 120),
+COLLECTORS = {"stock_news": (stock_news, 180), "company_refresh": (company_refresh, 6 * 3600), "market_headlines": (market_headlines, 300), "deals": (deals, 1800), "prices": (prices, 60), "metals": (metals, 15), "filings": (filings, 60), "news": (news, 120),
               "calendar": (calendar, 3 * 3600), "bhavcopy": (bhavcopy, 1800), "history": (history, 6 * 3600),
               "history_backfill": (history_backfill, 24 * 3600), "index_files": (index_files, 1800),
               "universe": (universe, 24 * 3600), "xts_prices": (xts_prices, 30)}

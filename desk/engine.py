@@ -33,9 +33,10 @@ def notify(title: str, message: str) -> None:
             core.log(f"ntfy failed: {error}")
 
 
-def alert(key: str, symbol: str, kind: str, message: str, push: bool = True) -> bool:
-    added = core.run("INSERT OR IGNORE INTO alerts (ts, symbol, kind, message, key) VALUES (?,?,?,?,?)",
-                     time.time(), symbol, kind, message, key).rowcount
+def alert(key: str, symbol: str, kind: str, message: str, push: bool = True, published: float | None = None) -> bool:
+    """`published` is when the news or filing behind the alert came out; lists show it instead of the time we saw it."""
+    added = core.run("INSERT OR IGNORE INTO alerts (ts, symbol, kind, message, key, published) VALUES (?,?,?,?,?,?)",
+                     time.time(), symbol, kind, message, key, published).rowcount
     recent = core.one("SELECT COUNT(*) AS n FROM alerts WHERE ts > ?", time.time() - 600)["n"]
     if added and push and recent <= 8:  # never bury the screen; the rest are still listed on the dashboard
         notify(f"Market Desk: {kind}", message)
@@ -77,7 +78,7 @@ def check_filings() -> int:
     fresh = core.rows("SELECT * FROM filings WHERE symbol != '' AND published > ?", time.time() - 6 * 3600)
     for filing in fresh:
         fired += alert(f"filing:{filing['id']}", filing["symbol"], "new filing",
-                       f"{filing['company']}: {filing['title'][:160]}")
+                       f"{filing['company']}: {filing['title'][:160]}", published=filing["published"])
     return fired
 
 
@@ -127,10 +128,11 @@ def check_news() -> int:
             continue
         if item["symbols"] and STOCK_NEWS.search(title):
             symbol = item["symbols"].split(",")[0]
-            ok = alert(f"news:{item['id']}", symbol, "stock news", f"{symbol}: {title}"[:250])
+            ok = alert(f"news:{item['id']}", symbol, "stock news", f"{symbol}: {title}"[:250],
+                       published=item["published"])
         elif majors < 6 and MAJOR_NEWS.search(title) and not ROUTINE_NEWS.search(title) and any(
                 publisher(other) != publisher(item) and similar(title, other["title"]) for other in fresh):
-            ok = alert(f"major:{core.today()}:{item['id']}", "", "major news", title[:250])
+            ok = alert(f"major:{core.today()}:{item['id']}", "", "major news", title[:250], published=item["published"])
             majors += ok
         else:
             continue
@@ -149,6 +151,33 @@ def record_tick(symbol: str, price: float, change_pct: float | None, at: float) 
     LAST[symbol] = (price, change_pct, at)
 
 
+SPOT = {"GOLD", "SILVER"}  # live to the second (gold-api.com); the other commodities are Yahoo futures, ~10 min late
+
+
+def check_commodities(now: float | None = None) -> int:
+    """A commodity that moved more than its limit (config commodity_sudden_percent) in 5 minutes (spot) or 15 (futures)."""
+    now = now or time.time()
+    fired = 0
+    for symbol, limit in core.config().get("commodity_sudden_percent", {}).items():
+        quote = core.one("SELECT price, asof FROM quotes WHERE symbol=?", symbol)
+        if not quote or now - quote["asof"] > 3600:
+            continue
+        ticks = TICKS.setdefault(symbol, deque(maxlen=400))
+        if not ticks or quote["asof"] > ticks[-1][0]:
+            ticks.append((quote["asof"], quote["price"]))
+        window = 300 if symbol in SPOT else 900
+        old = next(((t, p) for t, p in list(ticks) if quote["asof"] - t <= window), None)
+        if not old or not old[1] or quote["asof"] - old[0] < 60:
+            continue
+        move = (quote["price"] / old[1] - 1) * 100
+        if abs(move) >= limit:
+            late = "" if symbol in SPOT else " (Yahoo futures, about 10 minutes late)"
+            fired += alert(f"commodity:{symbol}:{'up' if move > 0 else 'down'}:{int(now // 1800)}", symbol, "sudden move",
+                           f"{symbol} {move:+.2f}% in {max(1, round((quote['asof'] - old[0]) / 60))} min, now "
+                           f"{quote['price']:g}{late}")
+    return fired
+
+
 def check_sudden(now: float | None = None) -> int:
     """A watched stock that moved 2% (config) in five minutes, or any other stock 4%, or 10% on the day."""
     now = now or time.time()
@@ -158,8 +187,9 @@ def check_sudden(now: float | None = None) -> int:
     fired = 0
     flood = core.one("SELECT COUNT(*) AS n FROM alerts WHERE symbol = '' AND kind = 'sudden move' AND ts > ?",
                      now - 3600)["n"]
+    commodity = set(config.get("commodity_sudden_percent", {}))
     for symbol, ticks in list(TICKS.items()):
-        if not ticks or now - ticks[-1][0] > 120:
+        if not ticks or now - ticks[-1][0] > 120 or symbol in commodity:
             continue
         at, price = ticks[-1]
         mine_now = symbol in mine

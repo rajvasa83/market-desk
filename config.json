@@ -25,7 +25,11 @@
     {"symbol": "BRENT", "name": "Brent crude", "yahoo": "BZ=F"},
     {"symbol": "US10Y", "name": "US 10Y yield", "yahoo": "^TNX"},
     {"symbol": "GOLD", "name": "Gold spot US$/oz", "yahoo": ""},
-    {"symbol": "SILVER", "name": "Silver spot US$/oz", "yahoo": ""}
+    {"symbol": "SILVER", "name": "Silver spot US$/oz", "yahoo": ""},
+    {"symbol": "WTI", "name": "WTI crude US$/bbl", "yahoo": "CL=F"},
+    {"symbol": "NATGAS", "name": "Natural gas US$/mmBtu", "yahoo": "NG=F"},
+    {"symbol": "COPPER", "name": "Copper US$/lb", "yahoo": "HG=F"},
+    {"symbol": "PLATINUM", "name": "Platinum US$/oz", "yahoo": "PL=F"}
   ],
   "holidays": [],
   "sector_indices": ["Nifty Auto", "Nifty Bank", "Nifty Private Bank", "Nifty PSU Bank", "Nifty Financial Services",
@@ -45,15 +49,16 @@
   "movers": {"min_price": 20, "min_turnover_cr": 1},
   "claude": {
     "enabled": true,
+    "skip_quiet_gold": false,
     "path": "~/.local/bin/claude.exe",
     "max_runs_per_day": 12,
     "low_priority_stop": {"five_hour": 0.70, "seven_day": 0.75},
     "all_stop": {"five_hour": 0.90, "seven_day": 0.90},
     "jobs": {
       "morning": {"model": "sonnet", "effort": "medium"},
-      "hourly": {"model": "sonnet", "effort": "low"},
-      "close": {"model": "opus", "effort": "medium"},
-      "gold": {"model": "sonnet", "effort": "low"},
+      "hourly": {"model": "sonnet", "effort": "low", "tools": "WebSearch"},
+      "close": {"model": "sonnet", "effort": "medium"},
+      "gold": {"model": "sonnet", "effort": "low", "tools": "WebSearch"},
       "review": {"model": "opus", "effort": "medium"}
     }
   },
@@ -64,6 +69,16 @@
   "market_sudden_percent": 4,
   "market_day_percent": 10,
   "live_market": true,
+  "commodities": [
+    {"symbol": "GOLDFUT", "name": "Gold (COMEX futures) US$/oz", "yahoo": "GC=F"},
+    {"symbol": "SILVERFUT", "name": "Silver (COMEX futures) US$/oz", "yahoo": "SI=F"},
+    {"symbol": "BRENT", "name": "Brent crude US$/bbl", "yahoo": "BZ=F"},
+    {"symbol": "WTI", "name": "WTI crude US$/bbl", "yahoo": "CL=F"},
+    {"symbol": "NATGAS", "name": "Natural gas US$/mmBtu", "yahoo": "NG=F"},
+    {"symbol": "COPPER", "name": "Copper US$/lb", "yahoo": "HG=F"},
+    {"symbol": "PLATINUM", "name": "Platinum US$/oz", "yahoo": "PL=F"}
+  ],
+  "commodity_sudden_percent": {"GOLD": 0.6, "SILVER": 1.0, "BRENT": 1.5, "WTI": 1.5, "NATGAS": 3, "COPPER": 1.2, "PLATINUM": 1.2},
   "notify_windows": true,
   "ntfy_topic": ""
 }

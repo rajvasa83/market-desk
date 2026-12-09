@@ -42,10 +42,13 @@ def info(symbol: str) -> dict:
     for stock in core.watch_symbols():
         if stock["symbol"] == symbol:
             return {**stock, "watched": True}
+    for item in core.commodities():
+        if item["symbol"] == symbol:
+            return {**item, "yahoo": "", "watched": False}
     row = core.one("SELECT name, industry FROM universe WHERE symbol=?", symbol)
     name = row["name"] if row else symbol
     return {"symbol": symbol, "nse": symbol, "name": name, "yahoo": symbol + ".NS" if row else "",
-            "match": [core.short_name(name)], "watched": False}
+            "match": core.match_terms(name), "watched": False}
 
 
 def details(symbol: str) -> dict | None:
@@ -77,6 +80,9 @@ def profile(yahoo: str) -> dict:
         ("52-week high", "fiftyTwoWeekHigh", 1), ("52-week low", "fiftyTwoWeekLow", 1),
         ("Insiders hold %", "heldPercentInsiders", 100), ("Institutions hold %", "heldPercentInstitutions", 100),
         ("Analysts' average target", "targetMeanPrice", 1), ("Analysts covering", "numberOfAnalystOpinions", 1))]
+    out["fund"] = {field: _num(got.get(key), scale) for field, key, scale in (
+        ("roe", "returnOnEquity", 100), ("de", "debtToEquity", 0.01), ("pe", "trailingPE", 1),
+        ("opm", "operatingMargins", 100), ("mcap_cr", "marketCap", 1e-7), ("peg", "trailingPegRatio", 1))}
     out["quarters"], out["dividends"] = [], []
     try:
         table = ticker.quarterly_income_stmt
@@ -110,6 +116,9 @@ def fetch(symbol: str) -> None:
             result = step()
             if what == "profile":
                 record.update(result)
+                if stock["watched"]:
+                    from . import scanner
+                    scanner.store_yahoo_fundamentals(symbol, result.get("fund") or {})
             elif what == "news" and stock["watched"]:
                 sources.store_news(result, symbol)
             elif what == "news":
@@ -119,6 +128,18 @@ def fetch(symbol: str) -> None:
             if what == "profile":
                 record["error"] = str(error)[:200]
     core.kv_set("company:" + symbol, record)
+
+
+def refresh_all() -> int:
+    """Once a day: bring every watched company's profile, figures and fundamentals up to date."""
+    done = 0
+    for stock in core.watch_symbols():
+        have = details(stock["symbol"])
+        if stock.get("yahoo") and not (have and time.time() - have["at"] < 20 * 3600):
+            fetch(stock["symbol"])
+            done += 1
+            time.sleep(2)
+    return done
 
 
 def start(symbol: str, force: bool = False) -> bool:

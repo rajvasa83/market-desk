@@ -375,7 +375,8 @@ def _record(stock: dict, hit: dict, i: int, day: str, provisional: bool, now: fl
             "side": side, "tf": k.tf, "price": price, "stop": stop, "target": target, "provisional": provisional}
 
 
-def scan(cats=None, final: bool = False, now: float | None = None, tfs=None, ids=None, stocks=None) -> list[dict]:
+def scan(cats=None, final: bool = False, now: float | None = None, tfs=None, ids=None, stocks=None,
+         label: str | None = None) -> list[dict]:
     """Run the enabled rules on the last bar of every stock. Returns the new signals.
     final=True (after today's NSE price file) turns today's provisional daily signals final and drops the ones
     that no longer fire."""
@@ -416,8 +417,8 @@ def scan(cats=None, final: bool = False, now: float | None = None, tfs=None, ids
                         core.run("DELETE FROM signals WHERE key=? AND provisional=1", key)
             except Exception as error:
                 core.log(f"scan {stock['symbol']}: {type(error).__name__}: {error}")
-        core.kv_set("scan_last", {"at": now, "new": len(new), "final": final,
-                                  "universe": "market" if stocks is not None else "watchlist"})
+        core.kv_set("scan_last" + (f"_{label}" if label else ""), {
+            "at": now, "new": len(new), "final": final, "universe": label or ("market" if stocks is not None else "watchlist")})
         return new
 
 
@@ -439,12 +440,17 @@ def scan_market(now: float | None = None) -> list[dict]:
 # ---------------------------------------------------------------------------
 # 6. the schedule
 # ---------------------------------------------------------------------------
+def commodity_due(now: datetime, last: dict) -> bool:
+    """Commodities trade around the clock, so their daily scan ignores NSE hours; every 30 minutes."""
+    return bool(core.config().get("commodities")) and now.timestamp() - last.get("commodity", 0) >= 1795
+
+
 def due_scans(now: datetime, last: dict, bhav_today: bool = False) -> list[str]:
     """Which scan jobs are due. `last` holds the last run time (or day) per job and is updated by the caller."""
-    if not core.trading_day(now):
-        return []
-    clock, t, today = (now.hour, now.minute), now.timestamp(), now.strftime("%Y-%m-%d")
     out = []
+    if not core.trading_day(now):
+        return out
+    clock, t, today = (now.hour, now.minute), now.timestamp(), now.strftime("%Y-%m-%d")
     if (9, 16) <= clock <= (15, 30) and t - last.get("intraday", 0) >= 55:
         out.append("intraday")
     if (9, 16) <= clock <= (15, 30) and t - last.get("daily", 0) >= 295:
@@ -460,6 +466,9 @@ def due_scans(now: datetime, last: dict, bhav_today: bool = False) -> list[str]:
 
 def run_job(job: str, now: float | None = None) -> list[dict]:
     daily_rest = DAILY_CATS - {"BTST", "STBT"}
+    if job == "commodity":
+        return scan(DAILY_CATS - {"BTST", "STBT", "POS"}, tfs={"D"}, stocks=core.commodities(), now=now,
+                    label="commodities")
     if job == "intraday":
         return scan(INTRA_CATS | {"BOBD"}, tfs=INTRADAY_TFS, now=now)
     if job == "daily":
@@ -483,7 +492,7 @@ def scan_loop(stop: threading.Event) -> None:
             now = core.now_ist()
             today = now.strftime("%Y-%m-%d")
             bhav = bool(core.one("SELECT 1 AS x FROM daily WHERE date=? AND prev_close IS NOT NULL LIMIT 1", today))
-            for job in due_scans(now, last, bhav):
+            for job in (["commodity"] if commodity_due(now, last) else []) + due_scans(now, last, bhav):
                 last[job] = today if job in ("snapshot", "final") else time.time()
                 run_job(job)
         except Exception as error:
@@ -763,6 +772,18 @@ SYMBOL_COLUMNS = ("nse code", "nse symbol", "symbol", "ticker", "name", "company
 
 def _plain(value) -> float | None:
     return _num(re.sub(r"[,\s₹%]", "", str(value)))
+
+
+def store_yahoo_fundamentals(symbol: str, values: dict) -> bool:
+    """The few fundamentals Yahoo gives (ROE, debt to equity, P/E, OPM, market value, PEG). A screener.in import is
+    better, so a stock that has one is left alone."""
+    clean = {k: v for k, v in values.items() if v is not None}
+    row = core.one("SELECT data FROM fundamentals WHERE symbol=?", symbol)
+    if not clean or (row and json.loads(row["data"]).get("_src") != "yahoo"):
+        return False
+    core.run("INSERT OR REPLACE INTO fundamentals (symbol, data, updated) VALUES (?,?,?)", symbol,
+             json.dumps({**clean, "_src": "yahoo"}), time.time())
+    return True
 
 
 def import_fundamentals(table: list[list[str]]) -> int:

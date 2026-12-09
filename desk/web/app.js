@@ -51,9 +51,10 @@ function reportCard(r) {
   return card(el('b', {}, r.headline), muted(r.job + ' · ' + when(r.ts)), r.alert ? el('div', { class: 'warn' }, '⚠ ' + r.alert) : null, items);
 }
 const findingItem = (f) => el('div', { class: 'item' }, el('b', {}, f.symbol ? stockLink(f.symbol) : '', ' ', f.headline),
-  f.detail ? el('div', {}, f.detail) : null, muted(f.kind.replace('_', ' ') + ' · ' + when(f.ts) + ' · '), f.url ? link(f.url, f.source) : muted(f.source));
-const filingRow = (f) => [when(f.published), f.symbol ? stockLink(f.symbol) : f.company, f.category, f.url ? link(f.url, f.title || 'open') : f.title];
-const alertRows = (alerts) => table(['When', 'Stock', 'Alert'], alerts.map((a) => [when(a.ts), a.symbol ? stockLink(a.symbol) : '', a.message]), 'No alerts yet.');
+  f.detail ? el('div', {}, f.detail) : null, muted(f.kind.replace('_', ' ') + ' · ' + when(f.published || f.ts) + ' · '), f.url ? link(f.url, f.source) : muted(f.source));
+const recordDate = (f) => { const m = /RECORD DATE:\s*(\d{2}-[A-Za-z]{3}-\d{4})/.exec(f.title || ''); return m ? m[1] : null; };
+const filingRow = (f) => [el('span', {}, when(f.published), recordDate(f) ? el('div', { class: 'muted' }, 'Record date ' + recordDate(f)) : null), f.symbol ? stockLink(f.symbol) : f.company, f.category, f.url ? link(f.url, f.title || 'open') : f.title];
+const alertRows = (alerts) => table(['When', 'Stock', 'Alert'], alerts.map((a) => [when(a.published || a.ts), a.symbol ? stockLink(a.symbol) : '', a.message]), 'No alerts yet.');
 const usageText = (u) => 'Claude usage: 5-hour ' + (u.five_hour === undefined ? '—' : Math.round(u.five_hour * 100) + '%') + ' · 7-day ' + (u.seven_day === undefined ? '—' : Math.round(u.seven_day * 100) + '%');
 const priceCards = (quotes) => el('div', { class: 'grid' }, quotes.filter((q) => q.price !== undefined).map((q) =>
   card(muted(q.name), el('div', { class: 'num' }, num(q.price)), pct(q.change_pct), muted(when(q.asof)))));
@@ -119,7 +120,7 @@ function svgChart(ch) {
 }
 
 let scanCat = '', scanSide = '', scanState = '', stratOpen = false, volSort = 'symbol';
-let period = '1w', moversAll = false;
+let period = '1w', moversAll = false, newsStock = '';
 const PERIOD_NAMES = [['1d', '1 day'], ['1w', '1 week'], ['2w', '2 weeks'], ['1m', '1 month']];
 const signed = (v, d = 2) => v === null || v === undefined ? el('span', { class: 'muted' }, '—') : el('span', { class: v >= 0 ? 'up' : 'down' }, (v >= 0 ? '+' : '') + Number(v).toFixed(d));
 const moved = (n) => n === null || n === undefined ? '—' : n === 0 ? '·' : el('span', { class: n > 0 ? 'up' : 'down' }, (n > 0 ? '▲ ' : '▼ ') + Math.abs(n));
@@ -145,7 +146,7 @@ const views = {
     muted(usageText(d.usage)),
     d.pending ? card(el('a', { href: '#changes' }, d.pending + ' instruction change(s) waiting for your decision')) : null,
     d.feeds.some((f) => f.stale) ? el('div', { class: 'warn' }, 'Stale feeds: ' + d.feeds.filter((f) => f.stale).map((f) => f.name).join(', ')) : muted('All feeds are fresh.'),
-    h2('Prices'), priceCards(d.quotes.slice(0, 9)),
+    h2('Prices'), priceCards(d.quotes.slice(0, 14)),
     h2('Run a job now'), el('div', { class: 'row' }, ['morning', 'hourly', 'close', 'gold', 'review'].map((j) => button(j, { type: 'run_job', job: j }))),
     h2('Latest reports'), d.reports.length ? el('div', { class: 'cols' }, d.reports.map(reportCard)) : empty('No Claude run has finished yet.'),
     h2('Alerts'), alertRows(d.alerts),
@@ -153,7 +154,9 @@ const views = {
   news: (d) => {
     const rows = (list) => list.map((n) => [when(n.published), n.symbols ? stockLink(n.symbols.split(',')[0]) : '', link(n.url, n.title), n.source]);
     return [h2('Big market events'), alertRows(d.alerts),
-      h2('Your stocks'), table(['When', 'Stock', 'Headline', 'Source'], rows(d.mine), 'No company headlines yet.'),
+      h2('Your stocks'), el('div', { class: 'row' }, choose([['', 'All my stocks'], ...[...new Set(d.mine.map((n) => n.symbols.split(',')[0]))].sort().map((s) => [s, s])], newsStock, (v) => { newsStock = v; })),
+      muted('Newest first, by the time the article was published. ' + d.mine.length + ' articles from the last 7 days.'),
+      table(['Published', 'Stock', 'Headline', 'Source'], rows(d.mine.filter((n) => !newsStock || n.symbols.split(',').includes(newsStock))), 'No company headlines yet.'),
       h2('Market'), table(['When', 'Stock', 'Headline', 'Source'], rows(d.market))];
   },
   strategy: (d) => {
@@ -247,6 +250,11 @@ const views = {
       el('div', { class: 'row' },
         d.industry ? el('a', { href: '#industry/' + encodeURIComponent(d.industry) }, 'Industry: ' + d.industry) : null,
         d.watched ? null : button('Add to my stocks', { type: 'stock_add', symbol: d.stock.symbol })),
+      d.related ? muted(['GOLD', 'SILVER'].includes(d.stock.symbol) ? 'Live spot price. The chart and scanner signals use COMEX futures: ' : 'Live spot price: '), d.related ? stockLink(d.related) : null,
+      d.watched && !d.commodity ? (() => {
+        const qty = el('input', { size: 8, placeholder: 'Shares you hold', value: d.stock.qty || '' }), avg = el('input', { size: 8, placeholder: 'Average buy price', value: d.stock.avg_price || '' });
+        return el('div', { class: 'row' }, muted('My holding (stays on this laptop):'), qty, avg, el('button', { onclick: () => post({ type: 'holding_set', symbol: d.stock.symbol, qty: qty.value, avg_price: avg.value }) }, 'Save'));
+      })() : null,
       d.fetching ? muted('Fetching company details… this page updates by itself.') : null,
       c.error ? muted('No company details: ' + c.error) : null,
       c.figures ? [h2('Company'), muted([c.sector, c.industry].filter(Boolean).join(' · ') + '. From Yahoo Finance: can be late or wrong, so check anything important against the filings.'),
@@ -304,7 +312,7 @@ const views = {
   data: (d) => [h2('Download'), el('div', { class: 'row' }, d.tables.map((t) => el('a', { href: '/export/' + t.name + '.csv' }, t.name + ' (' + t.rows + ')'))),
     h2('Economic calendar'), table(['When', 'Country', 'Event', 'Impact', 'Forecast', 'Previous'], d.events.map((e) => [when(e.at), e.country, e.title, e.impact, e.forecast, e.previous])),
     h2('News'), table(['When', 'Headline', 'Source', 'Stocks'], d.news.map((n) => [when(n.published), link(n.url, n.title), n.source, n.symbols])),
-    h2('Fundamentals (switches on the F rules and T18)'), muted('Paste a screener.in export. It needs an NSE code or company name column; ROE, ROCE, debt to equity, P/E, PEG, OPM, market cap and growth columns are matched by name. Only watchlist stocks are kept.'),
+    h2('Fundamentals (switches on the F rules and T18)'), muted('The desk fills in ROE, debt to equity, P/E, OPM, market value and PEG for your stocks from Yahoo by itself. A screener.in export is more complete and replaces those. Paste a screener.in export. It needs an NSE code or company name column; ROE, ROCE, debt to equity, P/E, PEG, OPM, market cap and growth columns are matched by name. Only watchlist stocks are kept.'),
     (() => { const box = el('textarea', { placeholder: 'Paste the CSV here' }); return [box, el('div', { class: 'row' }, el('button', { onclick: () => post({ type: 'fundamentals_import', csv: box.value }) }, 'Import fundamentals'))]; })(),
     h2('Captured from the browser'), muted('Token for the browser script: ' + d.token),
     d.captured.tables ? d.captured.tables.map((t) => table((t[0] || ['']).map(String), t.slice(1, 30))) : empty('Nothing captured yet.')],

@@ -81,6 +81,11 @@ def _scanner_page() -> dict:
             "categories": list(scanner.spec()["categories"])}
 
 
+COMMODITY_WORDS = {"GOLD": ["gold"], "GOLDFUT": ["gold"], "SILVER": ["silver"], "SILVERFUT": ["silver"],
+                   "BRENT": ["brent", "crude"], "WTI": ["wti", "crude"], "NATGAS": ["natural gas"],
+                   "COPPER": ["copper"], "PLATINUM": ["platinum"]}
+
+
 def _stock_page(symbol: str, tf: str) -> dict:
     stock = company.info(symbol)
     watched = stock["watched"]
@@ -89,22 +94,33 @@ def _stock_page(symbol: str, tf: str) -> dict:
     daily = core.rows("SELECT date, close, volume, prev_close FROM daily WHERE symbol=? ORDER BY date DESC LIMIT 120",
                       symbol)
     shown = next((s for s in _stocks() if s["symbol"] == symbol), None) or {"symbol": symbol, "name": stock["name"]}
+    market = next((m for m in core.config()["markets"] if m["symbol"] == symbol), None)
+    if market:  # an index, currency or commodity from the price cards
+        quote = core.one("SELECT price, change_pct, asof FROM quotes WHERE symbol=?", symbol) or {}
+        shown = {**shown, "name": market["name"], **{k: quote.get(k) for k in ("price", "change_pct", "asof")}}
     if shown.get("price") is None and daily:  # not on the live feed: the last close
         last, before = daily[0], daily[0]["prev_close"] or (daily[1]["close"] if len(daily) > 1 else None)
         shown = {**shown, "price": last["close"],
                  "change_pct": round((last["close"] / before - 1) * 100, 2) if before else None}
     if watched:
         filings = core.rows("SELECT * FROM filings WHERE symbol=? ORDER BY published DESC LIMIT 60", symbol)
-        news = core.rows("SELECT * FROM news WHERE ','||symbols||',' LIKE ? ORDER BY published DESC LIMIT 30",
+        news = core.rows("SELECT * FROM news WHERE ','||symbols||',' LIKE ? ORDER BY published DESC LIMIT 300",
                          f"%,{symbol},%")
+    elif symbol in COMMODITY_WORDS:
+        words = COMMODITY_WORDS[symbol]
+        filings = []
+        news = core.rows("SELECT * FROM news WHERE published > ? AND (" + " OR ".join("lower(title) LIKE ?" for _ in words) +
+                         ") ORDER BY published DESC LIMIT 300", time.time() - 7 * 86400, *[f"%{w}%" for w in words])
     else:
         filings = [f for f in core.rows("SELECT * FROM filings WHERE symbol='' ORDER BY published DESC")
                    if sources.match_text(f["company"], [stock])][:40]
         news = record.get("news", [])
     listed = core.one("SELECT industry FROM universe WHERE symbol=?", stock["nse"])
-    return {"stock": shown, "watched": watched, "fetching": fetching, "company": record,
+    related = {"GOLD": "GOLDFUT", "SILVER": "SILVERFUT", "GOLDFUT": "GOLD", "SILVERFUT": "SILVER"}.get(symbol)
+    return {"stock": shown, "watched": watched, "fetching": fetching, "company": record, "related": related,
+            "commodity": symbol in COMMODITY_WORDS,
             "industry": listed["industry"] if listed else None,
-            "findings": core.rows("SELECT * FROM findings WHERE symbol=? ORDER BY ts DESC LIMIT 100", symbol),
+            "findings": core.rows("SELECT * FROM findings WHERE symbol=? ORDER BY COALESCE(published, ts) DESC LIMIT 1000", symbol),
             "filings": filings, "news": news,
             "plans": core.rows("SELECT * FROM plans WHERE symbol=? ORDER BY ts DESC", symbol),
             "predictions": core.rows("SELECT * FROM predictions WHERE symbol=? ORDER BY ts DESC", symbol),
@@ -123,7 +139,7 @@ def page(name: str, query: dict) -> dict:
         return {**markets.movers(query.get("universe", ["tm"])[0]), "live": engine.live_movers()}
     if name == "home":
         return {"quotes": _quotes(), "feeds": engine.feed_health(), "usage": analyst.usage(),
-                "alerts": core.rows("SELECT * FROM alerts ORDER BY ts DESC LIMIT 25"),
+                "alerts": core.rows("SELECT * FROM alerts ORDER BY COALESCE(published, ts) DESC LIMIT 100"),
                 "reports": [r for job in ("morning", "hourly", "close", "gold", "review") for r in _reports(job, 1)],
                 "pending": core.one("SELECT COUNT(*) AS n FROM changes WHERE status='pending'")["n"]}
     if name == "strategy":
@@ -135,7 +151,7 @@ def page(name: str, query: dict) -> dict:
     if name == "industry":
         return markets.industry_members(query.get("name", [""])[0])
     if name == "findings":
-        return {"findings": core.rows("SELECT * FROM findings ORDER BY ts DESC LIMIT 300"), "reports": _reports(limit=30)}
+        return {"findings": core.rows("SELECT * FROM findings ORDER BY COALESCE(published, ts) DESC LIMIT 2000"), "reports": _reports(limit=30)}
     if name == "plans":
         quotes = {q["symbol"]: q["price"] for q in core.rows("SELECT symbol, price FROM quotes")}
         plans = core.rows("SELECT * FROM plans ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'idea' THEN 1 ELSE 2 END, "
@@ -143,7 +159,7 @@ def page(name: str, query: dict) -> dict:
         return {"plans": [{**p, "now": quotes.get(p["symbol"])} for p in plans]}
     if name == "live":
         return {"quotes": _quotes(), "plans": core.rows("SELECT * FROM plans WHERE status='active'"),
-                "alerts": core.rows("SELECT * FROM alerts ORDER BY ts DESC LIMIT 40"), "signals": _signals(limit=20)}
+                "alerts": core.rows("SELECT * FROM alerts ORDER BY COALESCE(published, ts) DESC LIMIT 100"), "signals": _signals(limit=20)}
     if name == "predictions":
         return {"predictions": core.rows("SELECT * FROM predictions ORDER BY (status!='open'), due DESC LIMIT 300"),
                 "stats": engine.prediction_stats()}
@@ -154,17 +170,19 @@ def page(name: str, query: dict) -> dict:
     if name == "filings":
         everything = query.get("all", ["0"])[0] == "1"
         where = "" if everything else "WHERE symbol != ''"
-        return {"results": core.rows("SELECT * FROM findings WHERE kind='result' ORDER BY ts DESC LIMIT 60"),
+        return {"results": core.rows("SELECT * FROM findings WHERE kind='result' ORDER BY COALESCE(published, ts) DESC LIMIT 500"),
                 "filings": core.rows(f"SELECT * FROM filings {where} ORDER BY published DESC LIMIT 200"),
                 "all": everything}
     if name == "news":
         return {"alerts": core.rows("SELECT * FROM alerts WHERE kind IN ('major news','market move','data due soon') "
-                                    "ORDER BY ts DESC LIMIT 20"),
-                "mine": core.rows("SELECT * FROM news WHERE symbols != '' ORDER BY published DESC LIMIT 100"),
-                "market": core.rows("SELECT * FROM news WHERE symbols = '' ORDER BY published DESC LIMIT 60")}
+                                    "ORDER BY COALESCE(published, ts) DESC LIMIT 100"),
+                "mine": core.rows("SELECT * FROM news WHERE symbols != '' AND published > ? ORDER BY published DESC LIMIT 3000",
+                          time.time() - 7 * 86400),
+                "market": core.rows("SELECT * FROM news WHERE symbols = '' AND published > ? ORDER BY published DESC LIMIT 1000",
+                            time.time() - 7 * 86400)}
     if name == "data":
         return {"tables": [{"name": t, "rows": core.one(f"SELECT COUNT(*) AS n FROM {t}")["n"]} for t in EXPORTS],
-                "news": core.rows("SELECT * FROM news ORDER BY published DESC LIMIT 80"),
+                "news": core.rows("SELECT * FROM news ORDER BY published DESC LIMIT 1000"),
                 "events": core.rows("SELECT * FROM events WHERE at > ? ORDER BY at LIMIT 60", time.time() - 86400),
                 "captured": core.kv_get("capture", {}), "token": capture_token()}
     if name == "runs":
@@ -277,6 +295,17 @@ def action(body: dict) -> dict:
         company.start(symbol, force=True)
         return {"ok": True, "message": f"Added {symbol}{' (' + name + ')' if name else ''}. Fetching its price history, "
                                        "news and company details now; open it in about half a minute."}
+    elif kind == "holding_set":
+        symbol = str(body.get("symbol", "")).strip().upper()
+        try:
+            qty, avg = float(body.get("qty")), float(body.get("avg_price"))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "Type a number for the quantity and for the average price."}
+        if not symbol or qty < 0 or avg < 0:
+            return {"ok": False, "error": "Quantity and average price cannot be negative."}
+        core.run("INSERT OR IGNORE INTO stocks (symbol, name) VALUES (?,?)", symbol, company.info(symbol)["name"])
+        core.run("UPDATE stocks SET qty=?, avg_price=? WHERE symbol=?", qty or None, avg or None, symbol)
+        return {"ok": True, "message": f"Saved {symbol}: {qty:g} shares at {avg:g}. It stays on this laptop and is never sent to Claude."}
     elif kind == "holdings_import":
         count = import_holdings([row for row in csv.reader(io.StringIO(body["csv"]))])
         return {"ok": count > 0, "count": count, "error": None if count else

@@ -45,7 +45,7 @@ def worth_running(job: str) -> str:
                           "OR kind IN ('major news', 'market move'))", since)["n"]
         if not alerts:
             return "nothing changed on the watchlist"
-    if job == "gold":
+    if job == "gold" and core.config()["claude"].get("skip_quiet_gold", True):
         last = core.kv_get("gold_seen")
         quote = core.one("SELECT price FROM quotes WHERE symbol = 'GOLD'")
         news = core.one("SELECT COUNT(*) AS n FROM news WHERE gold = 1 AND fetched > ?",
@@ -83,7 +83,7 @@ def backup() -> None:
         old.unlink()
     core.run("DELETE FROM bars WHERE ts < ?", time.time() - 8 * 86400)
     core.run("DELETE FROM index_daily WHERE date < ?", (core.now_ist() - timedelta(days=400)).strftime("%Y-%m-%d"))
-    core.run("DELETE FROM news WHERE published < ?", time.time() - 45 * 86400)
+    core.run("DELETE FROM news WHERE published < ?", time.time() - 14 * 86400)
     core.run("DELETE FROM filings WHERE symbol = '' AND published < ?", time.time() - 14 * 86400)
     core.kv_set("backup_day", core.today())
 
@@ -98,18 +98,21 @@ def collector_loop(names: list[str], stop: threading.Event) -> None:
         stop.wait(5)
 
 
-def stream_loop(stop: threading.Event) -> None:
-    """Yahoo's live feed for the watchlist and, unless switched off, the 751 Nifty Total Market companies. Stocks added
-    later are subscribed within seconds. The once-a-minute collector covers any gap."""
+BLOCK = 130  # Yahoo silently stops sending most symbols when too many share one connection
+
+
+def stream_loop(stop: threading.Event, group: int | None = None) -> None:
+    """One Yahoo live connection. group None: your watchlist, the markets and sector indices, a small set so every tick
+    arrives, and stocks you add are subscribed within seconds. group n: the n-th block of 130 Nifty Total Market stocks,
+    used for the live movers and sudden-move alerts. The once-a-minute collector covers any gap."""
     last_saved: dict[str, float] = {}
 
     def wanted() -> tuple[dict, set]:
         base = sources.yahoo_map()
-        mapping = dict(base)
-        if core.config().get("live_market", True):
-            for row in core.rows("SELECT symbol FROM universe WHERE tm = 1"):
-                mapping.setdefault(row["symbol"] + ".NS", row["symbol"])
-        return mapping, set(base.values())
+        if group is None:
+            return dict(base), set(base.values())
+        names = [r["symbol"] for r in core.rows("SELECT symbol FROM universe WHERE tm = 1 ORDER BY symbol")]
+        return {s + ".NS": s for s in names[group * BLOCK:(group + 1) * BLOCK] if s + ".NS" not in base}, set()
 
     while not stop.is_set():
         alive = threading.Event()
@@ -143,8 +146,8 @@ def stream_loop(stop: threading.Event) -> None:
                         fresh, now_mine = wanted()
                         new = [k for k in fresh if k not in mapping]
                         mapping.update(fresh)
-                        mine.clear()
                         mine.update(now_mine)
+                        mine.intersection_update(now_mine)
                         if new:
                             socket.subscribe(new)
                     except Exception as error:
@@ -159,6 +162,18 @@ def stream_loop(stop: threading.Event) -> None:
         stop.wait(30)
 
 
+def market_streams(stop: threading.Event) -> None:
+    """Start the market blocks once the company list exists."""
+    while not stop.is_set() and core.config().get("live_market", True):
+        count = core.one("SELECT COUNT(*) AS n FROM universe WHERE tm = 1")["n"]
+        if count:
+            for group in range(-(-count // BLOCK)):
+                threading.Thread(target=stream_loop, args=(stop, group), daemon=True).start()
+                stop.wait(1)
+            return
+        stop.wait(30)
+
+
 def watch_loop(stop: threading.Event) -> None:
     while not stop.is_set():
         try:
@@ -167,6 +182,7 @@ def watch_loop(stop: threading.Event) -> None:
             engine.check_news()
             engine.check_market()
             engine.check_sudden()
+            engine.check_commodities()
         except Exception as error:
             core.log(f"alert check failed: {type(error).__name__}: {error}")
         stop.wait(3)
@@ -203,13 +219,15 @@ def serve() -> None:
     stop = threading.Event()
     threads = [
         threading.Thread(target=httpd.serve_forever, daemon=True),
-        threading.Thread(target=collector_loop, args=(["prices", "metals"], stop), daemon=True),
+        threading.Thread(target=collector_loop, args=(["prices"], stop), daemon=True),
+        threading.Thread(target=collector_loop, args=(["metals"], stop), daemon=True),
         threading.Thread(target=collector_loop, args=(["xts_prices"], stop), daemon=True),
         threading.Thread(target=collector_loop, args=(["filings", "news", "calendar", "deals"], stop), daemon=True),
         threading.Thread(target=collector_loop, args=(["history", "history_backfill", "bhavcopy"], stop), daemon=True),
         threading.Thread(target=collector_loop, args=(["stock_news", "market_headlines"], stop), daemon=True),
-        threading.Thread(target=collector_loop, args=(["universe", "index_files"], stop), daemon=True),
+        threading.Thread(target=collector_loop, args=(["universe", "index_files", "company_refresh"], stop), daemon=True),
         threading.Thread(target=stream_loop, args=(stop,), daemon=True),
+        threading.Thread(target=market_streams, args=(stop,), daemon=True),
         threading.Thread(target=watch_loop, args=(stop,), daemon=True),
         threading.Thread(target=scanner.scan_loop, args=(stop,), daemon=True),
     ]

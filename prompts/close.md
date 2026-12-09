@@ -23,4 +23,4 @@ real business reason. Skip pure speculation.
 plans: at most 2 well-supported ideas, or none.
 predictions: at most 4, on watchlist symbols, NIFTY or BANKNIFTY.
 Cross-check closing levels with 2 sources, otherwise mark them "(single-sourced)".
-Budget: at most 16 searches.
+Budget: at most 12 searches.

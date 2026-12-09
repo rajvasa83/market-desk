@@ -582,6 +582,12 @@ class Schedule(Base):
         self.assertEqual(scanner.due_scans(self.at("2026-12-08 18:05"), {}, bhav_today=True), ["final"])
         self.assertEqual(scanner.due_scans(self.at("2026-12-08 18:05"), {"final": "2026-12-08"}, bhav_today=True), [])
 
+    def test_commodities_are_scanned_every_half_hour_even_on_weekends(self):
+        saturday = self.at("2026-12-12 03:00")
+        self.assertTrue(scanner.commodity_due(saturday, {}))
+        self.assertFalse(scanner.commodity_due(saturday, {"commodity": saturday.timestamp() - 600}))
+        self.assertTrue(scanner.commodity_due(saturday, {"commodity": saturday.timestamp() - 1800}))
+
     def test_weekends_are_quiet(self):
         self.assertEqual(scanner.due_scans(self.at("2026-12-12 10:00"), {}, bhav_today=True), [])
 
