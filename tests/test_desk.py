@@ -389,6 +389,66 @@ class Dashboard(Base):
         for path in ("/", "/app.js", "/style.css", "/export/daily.csv"):
             self.assertEqual(self.request(path)[0], 200, path)
 
+    PUBLIC = "desk.example.ts.net"
+    FORWARD = {"Host": PUBLIC, "X-Forwarded-For": "203.0.113.9", "Origin": "https://" + PUBLIC, "X-Desk": "1"}
+
+    def public(self):
+        from desk import auth
+        tmp = Path(tempfile.mkdtemp()) / "auth.json"
+        stack = [mock.patch.object(server, "public_host", return_value=self.PUBLIC), mock.patch.object(auth, "FILE", tmp),
+                 mock.patch.object(auth.time, "sleep")]
+        for m in stack:
+            m.start()
+            self.addCleanup(m.stop)
+        auth._failures.clear(); auth._everyone.clear()
+        auth.set_password("abcd-efgh-jkmn-pqrs")
+        return auth
+
+    def login(self, password):
+        return urllib.request.Request(self.base + "/login", data=json.dumps({"password": password}).encode(), headers=self.FORWARD)
+
+    def post_login(self, password):
+        try:
+            with urllib.request.urlopen(self.login(password), timeout=10) as res:
+                return res.status, res.headers.get("Set-Cookie", "")
+        except urllib.error.HTTPError as error:
+            return error.code, ""
+
+    def test_public_address_needs_the_password(self):
+        self.public()
+        self.assertEqual(self.request("/api/home", headers=self.FORWARD)[0], 401)
+        self.assertEqual(self.request("/api/action", {"type": "playbook_add", "text": "x"}, self.FORWARD)[0], 401)
+        self.assertEqual(self.request("/export/daily.csv", headers=self.FORWARD)[0], 401)
+        page = self.request("/", headers=self.FORWARD)
+        self.assertIn(b"Log in", page[1])
+        self.assertNotIn(b"Market Desk</h2>", page[1])
+        status, cookie = self.post_login("wrong")
+        self.assertEqual(status, 401)
+        status, cookie = self.post_login("ABCD EFGH jkmn-pqrs")   # case, spaces and dashes do not matter
+        self.assertEqual(status, 200)
+        for flag in ("HttpOnly", "Secure", "SameSite=Strict"):
+            self.assertIn(flag, cookie)
+        session = {**self.FORWARD, "Cookie": cookie.split(";")[0]}
+        self.assertEqual(self.request("/api/home", headers=session)[0], 200)
+        self.assertEqual(self.request("/api/action", {"type": "playbook_add", "text": "from a phone"}, session)[0], 200)
+        self.assertEqual(self.request("/api/action", {"type": "playbook_add", "text": "x"}, {**session, "Origin": "https://evil.example"})[0], 403)
+
+    def test_too_many_wrong_passwords_lock_the_address_out(self):
+        self.public()
+        for _ in range(5):
+            self.assertEqual(self.post_login("nope")[0], 401)
+        self.assertEqual(self.post_login("nope")[0], 429)
+        self.assertEqual(self.post_login("abcd-efgh-jkmn-pqrs")[0], 429)   # even the right one, while locked
+
+    def test_a_proxied_request_is_never_treated_as_this_laptop(self):
+        self.public()
+        sneaky = {"X-Forwarded-For": "203.0.113.9"}   # claims to be 127.0.0.1 but came through a tunnel
+        self.assertEqual(self.request("/api/home", headers=sneaky)[0], 403)
+        self.assertEqual(self.request("/api/home", headers={"Host": "other.example"})[0], 403)
+
+    def test_public_address_is_off_until_a_host_and_password_exist(self):
+        self.assertEqual(self.request("/api/home", headers={"Host": self.PUBLIC, "X-Forwarded-For": "1.2.3.4"})[0], 403)
+
     def test_outsiders_are_refused(self):
         self.assertEqual(self.request("/api/home", headers={"Host": "evil.example"})[0], 403)
         self.assertEqual(self.request("/api/action", {"type": "playbook_add", "text": "x"})[0], 403)

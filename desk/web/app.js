@@ -33,6 +33,7 @@ function table(heads, rows, none = 'Nothing yet.') {
 
 async function post(body) {
   const res = await fetch('/api/action', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Desk': '1' }, body: JSON.stringify(body) });
+  if (res.status === 401) { location.reload(); return; }
   const out = await res.json();
   if (!out.ok) alert(out.error || 'That did not work.');
   else if (out.message) alert(out.message);
@@ -340,6 +341,7 @@ async function draw(force) {
   const main = document.getElementById('main');
   try {
     const res = await fetch('/api/' + view + query);
+    if (res.status === 401) { location.reload(); return; }
     if (!res.ok) throw new Error(res.status);
     const data = await res.json();
     clearTimeout(retry);

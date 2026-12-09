@@ -9,9 +9,12 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import analyst, company, core, engine, markets, scanner, sources
+from . import analyst, auth, company, core, engine, markets, scanner, sources
 
 WEB = core.ROOT / "desk" / "web"
+PROXY_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded", "X-Real-Ip", "Via",
+                 "CF-Connecting-IP", "CF-Ray", "Tailscale-User-Login", "Tailscale-Funnel-Request")
+COOKIE = "desk_session={value}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={age}"
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css"}
 
 
@@ -364,15 +367,50 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, data, status: int = 200) -> None:
         self._send(status, json.dumps(data).encode(), "application/json")
 
-    def _local(self) -> bool:
-        """Refuse other host names (DNS rebinding)."""
+    def _where(self) -> str | None:
+        """'local' for this laptop, 'public' for the configured public address (login needed), else None.
+        A request that went through any proxy is never 'local', whatever Host it claims."""
         port = self.server.server_address[1]
-        return self.headers.get("Host") in (f"127.0.0.1:{port}", f"localhost:{port}")
+        host = self.headers.get("Host", "")
+        proxied = any(self.headers.get(h) for h in PROXY_HEADERS)
+        if host in (f"127.0.0.1:{port}", f"localhost:{port}") and not proxied:
+            return "local"
+        public = public_host()
+        if public and host == public and auth.configured():
+            return "public"
+        return None
+
+    def _address(self) -> str:
+        forwarded = self.headers.get("X-Forwarded-For", "")
+        return forwarded.split(",")[0].strip() or self.client_address[0]
+
+    def _session(self) -> str:
+        for part in self.headers.get("Cookie", "").split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == "desk_session":
+                return value
+        return ""
+
+    def _allowed(self, where: str | None) -> bool:
+        return where == "local" or (where == "public" and auth.valid(self._session()))
+
+    def _login_page(self):
+        return self._send(200, (WEB / "login.html").read_bytes(), TYPES[".html"])
 
     def do_GET(self):
-        if not self._local():
+        where = self._where()
+        if where is None:
             return self._json({"error": "forbidden"}, 403)
         url = urlparse(self.path)
+        if url.path == "/login.js" and where == "public":
+            return self._send(200, (WEB / "login.js").read_bytes(), TYPES[".js"])
+        if url.path == "/logout" and where == "public":
+            auth.logout(self._session())
+            return self._send(302, b"", "text/plain", {"Location": "/", "Set-Cookie": COOKIE.format(value="", age=0)})
+        if not self._allowed(where):
+            if url.path.startswith(("/api/", "/export/")):
+                return self._json({"error": "login needed"}, 401)
+            return self._login_page()
         try:
             if url.path.startswith("/api/"):
                 return self._json(page(url.path[5:], parse_qs(url.query)))
@@ -392,9 +430,25 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": "server error"}, 500)
 
     def do_POST(self):
-        if not self._local():
+        where = self._where()
+        if where is None:
             return self._json({"error": "forbidden"}, 403)
         try:
+            if where == "public" and self.path == "/login":
+                if self.headers.get("X-Desk") != "1" or self.headers.get("Origin", f"https://{public_host()}") != f"https://{public_host()}":
+                    return self._json({"error": "forbidden"}, 403)
+                address = self._address()
+                if auth.locked(address):
+                    return self._json({"error": "locked"}, 429)
+                token = auth.login(address, str(json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 2000))).get("password", "")))
+                if not token:
+                    return self._json({"error": "wrong password"}, 401)
+                return self._send(200, b'{"ok": true}', "application/json",
+                                  {"Set-Cookie": COOKIE.format(value=token, age=auth.SESSION_DAYS * 86400)})
+            if not self._allowed(where):
+                return self._json({"error": "login needed"}, 401)
+            if where == "public" and self.headers.get("Origin", f"https://{public_host()}") != f"https://{public_host()}":
+                return self._json({"error": "forbidden"}, 403)
             length = int(self.headers.get("Content-Length", 0))
             if not 0 < length <= 2_000_000:
                 return self._json({"error": "bad request"}, 400)
@@ -410,6 +464,10 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     allow_reuse_address = False  # on Windows, reuse would let a second copy bind the same port
     daemon_threads = True
+
+
+def public_host() -> str:
+    return str(core.config().get("public_host", "")).strip().lower()
 
 
 def make_server(port: int) -> Server:

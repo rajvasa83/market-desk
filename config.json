@@ -1,5 +1,6 @@
 {
   "port": 8790,
+  "public_host": "",
   "stocks": [
     {"symbol": "ASHAPURMIN", "name": "Ashapura Minechem", "nse": "ASHAPURMIN", "yahoo": "ASHAPURMIN.NS", "match": ["Ashapura Minechem"]},
     {"symbol": "ASMTEC", "name": "ASM Technologies", "nse": "ASMTEC", "yahoo": "ASMTEC.BO", "match": ["ASM Technologies"]},
