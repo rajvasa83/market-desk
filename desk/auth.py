@@ -1,7 +1,8 @@
 """Login for the public address. The laptop itself (127.0.0.1) needs no login; anything that arrives through a tunnel does.
 
 One password for all your phones, made by `desk.py set-password` and shown once. Only a salted hash is stored (data/auth.json,
-never in git). A correct password gives a 30-day cookie; wrong guesses are slowed and locked out."""
+never in git). A correct password signs that device in for a year; wrong guesses are slowed and locked out. Signed-in devices are listed
+on the Data page, where each can be signed out."""
 import hashlib
 import hmac
 import json
@@ -12,7 +13,7 @@ from . import core
 
 FILE = core.DATA / "auth.json"
 ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"  # no look-alike characters
-SESSION_DAYS = 30
+SESSION_DAYS = 365  # a phone enters the password once, then stays signed in until you sign it out here
 PER_ADDRESS, ALL_ADDRESSES, LOCK_SECONDS = 5, 20, 900
 _failures: dict[str, list[float]] = {}
 _everyone: list[float] = []
@@ -65,7 +66,21 @@ def locked(address: str, now: float | None = None) -> bool:
     return len(_recent(_failures.setdefault(address, []), now)) >= PER_ADDRESS or len(_recent(_everyone, now)) >= ALL_ADDRESSES
 
 
-def login(address: str, password: str, now: float | None = None) -> str | None:
+def _device(address: str, agent: str, now: float) -> dict:
+    return {"until": now + SESSION_DAYS * 86400, "first": now, "last": now, "address": address, "agent": agent[:160]}
+
+
+def _sessions(now: float) -> dict:
+    """Saved sessions as {id: device}, dropping expired ones and upgrading the old {id: expiry} form."""
+    out = {}
+    for key, value in core.kv_get("sessions", {}).items():
+        device = value if isinstance(value, dict) else {"until": value, "first": 0, "last": 0, "address": "", "agent": ""}
+        if device["until"] > now:
+            out[key] = device
+    return out
+
+
+def login(address: str, password: str, now: float | None = None, agent: str = "") -> str | None:
     """A new session token if the password is right, else None. A wrong guess waits a second and counts."""
     now = now or time.time()
     if not configured() or locked(address, now):
@@ -73,8 +88,8 @@ def login(address: str, password: str, now: float | None = None) -> str | None:
     saved = json.loads(FILE.read_text(encoding="utf-8"))
     if hmac.compare_digest(_hash(password, bytes.fromhex(saved["salt"])), saved["hash"]):
         token = secrets.token_urlsafe(32)
-        sessions = {k: v for k, v in core.kv_get("sessions", {}).items() if v > now}
-        sessions[hashlib.sha256(token.encode()).hexdigest()] = now + SESSION_DAYS * 86400
+        sessions = _sessions(now)
+        sessions[hashlib.sha256(token.encode()).hexdigest()] = _device(address, agent, now)
         core.kv_set("sessions", sessions)
         return token
     _failures.setdefault(address, []).append(now)
@@ -87,10 +102,36 @@ def valid(token: str, now: float | None = None) -> bool:
     now = now or time.time()
     if not token:
         return False
-    return core.kv_get("sessions", {}).get(hashlib.sha256(token.encode()).hexdigest(), 0) > now
+    key = hashlib.sha256(token.encode()).hexdigest()
+    sessions = _sessions(now)
+    device = sessions.get(key)
+    if not device:
+        return False
+    if now - device["last"] > 300:  # remember when each device was last here, without writing on every request
+        device["last"] = now
+        device["until"] = now + SESSION_DAYS * 86400
+        core.kv_set("sessions", sessions)
+    return True
 
 
 def logout(token: str) -> None:
-    sessions = core.kv_get("sessions", {})
+    sessions = _sessions(time.time())
     sessions.pop(hashlib.sha256(token.encode()).hexdigest(), None)
     core.kv_set("sessions", sessions)
+
+
+def devices(current: str = "") -> list[dict]:
+    """Signed-in devices, newest first. `id` is safe to show; it cannot be used to sign in."""
+    mine = hashlib.sha256(current.encode()).hexdigest() if current else ""
+    found = [{"id": key[:12], "agent": d["agent"], "address": d["address"], "first": d["first"], "last": d["last"],
+              "this": key == mine} for key, d in _sessions(time.time()).items()]
+    return sorted(found, key=lambda d: -d["last"])
+
+
+def revoke(device_id: str) -> int:
+    sessions = _sessions(time.time())
+    gone = [k for k in sessions if k[:12] == device_id]
+    for key in gone:
+        del sessions[key]
+    core.kv_set("sessions", sessions)
+    return len(gone)

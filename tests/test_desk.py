@@ -444,6 +444,19 @@ class Dashboard(Base):
         self.assertEqual(self.request("/api/action", {"type": "playbook_add", "text": "from a phone"}, session)[0], 200)
         self.assertEqual(self.request("/api/action", {"type": "playbook_add", "text": "x"}, {**session, "Origin": "https://evil.example"})[0], 403)
 
+    def test_devices_stay_signed_in_listed_and_can_be_signed_out(self):
+        auth = self.public()
+        status, cookie = self.post_login("abcd-efgh-jkmn-pqrs")
+        token = cookie.split(";")[0].split("=", 1)[1]
+        self.assertIn("Max-Age=31536000", cookie)   # a year
+        self.assertTrue(auth.valid(token))
+        listed = auth.devices(token)
+        self.assertEqual(len(listed), 1)
+        self.assertTrue(listed[0]["this"])
+        self.assertEqual(auth.revoke(listed[0]["id"]), 1)
+        self.assertFalse(auth.valid(token))
+        self.assertEqual(auth.devices(), [])
+
     def test_easy_passwords_are_refused(self):
         from desk import auth
         for bad in ("admin", "admin12345678", "short1", "aaaaaaaaaaaa", "Password2026"):

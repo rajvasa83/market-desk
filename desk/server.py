@@ -179,7 +179,8 @@ def page(name: str, query: dict) -> dict:
     if name == "data":
         return {"tables": [{"name": t, "rows": core.one(f"SELECT COUNT(*) AS n FROM {t}")["n"]} for t in EXPORTS],
                 "news": core.rows("SELECT * FROM news ORDER BY published DESC LIMIT 100"),
-                "events": core.rows("SELECT * FROM events WHERE at > ? ORDER BY at LIMIT 60", time.time() - 86400)}
+                "events": core.rows("SELECT * FROM events WHERE at > ? ORDER BY at LIMIT 60", time.time() - 86400),
+                "devices": auth.devices(), "public_host": public_host()}
     if name == "runs":
         return {"runs": core.rows("SELECT * FROM runs ORDER BY started DESC LIMIT 200"), "usage": analyst.usage(),
                 "feeds": engine.feed_health()}
@@ -290,6 +291,8 @@ def action(body: dict) -> dict:
         company.start(symbol, force=True)
         return {"ok": True, "message": f"Added {symbol}{' (' + name + ')' if name else ''}. Fetching its price history, "
                                        "news and company details now; open it in about half a minute."}
+    elif kind == "device_signout":
+        return {"ok": True, "message": f"Signed out {auth.revoke(str(body.get('id', '')))} device(s)."}
     elif kind == "holding_set":
         symbol = str(body.get("symbol", "")).strip().upper()
         try:
@@ -440,7 +443,8 @@ class Handler(BaseHTTPRequestHandler):
                 address = self._address()
                 if auth.locked(address):
                     return self._json({"error": "locked"}, 429)
-                token = auth.login(address, str(json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 2000))).get("password", "")))
+                token = auth.login(address, str(json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 2000))).get("password", "")),
+                                   agent=self.headers.get("User-Agent", ""))
                 if not token:
                     return self._json({"error": "wrong password"}, 401)
                 return self._send(200, b'{"ok": true}', "application/json",
